@@ -67,7 +67,7 @@ Do not drop the `CommunityGeneration` constraint during normal operation.
 
 ## Identity constraints and existing graphs
 
-`create_indexes()` also installs unique `uid` constraints for `Document`, `Chunk`, and `__Entity__` on both backends. A UID encodes the existing `(graph_name, id)` pair as `len(graph_name):graph_name:id`; it does not change public IDs or infer semantic identity. `uid` is writer-owned: do not supply it in metadata or entity properties.
+`create_indexes()` also installs unique `uid` constraints for `Document`, `Chunk`, `__Entity__`, and `Claim` on both backends. A UID encodes the existing `(graph_name, id)` pair as `len(graph_name):graph_name:id`; it does not change public IDs or infer semantic identity. `uid` is writer-owned: do not supply it in metadata or entity properties.
 
 Before creating constraints, setup checks for duplicate `(graph_name, id)` records within each label. A failure names the label, graph, ID, and duplicate count. Resolve those duplicates or rebuild the affected graph, then rerun setup; it never auto-merges them. Once the preflight passes, missing UIDs are backfilled. Equivalent constraints are accepted; other constraint errors propagate.
 

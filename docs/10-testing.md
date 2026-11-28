@@ -78,7 +78,7 @@ and E2E tests can incur costs. External-service failures can make results unstab
 | `tests/integration/test_llm_extraction.py` | Yes | No | No | Real LLM entity extraction through `GraphBuilderPipeline` without a graph database. |
 | `tests/integration/neo4j/test_neo4j_entity_resolution_integration.py` | Optional | Optional | Yes | Real Neo4j entity resolution; real LLM/embedder only with the AI flag. |
 | `tests/integration/memgraph/test_memgraph_entity_resolution_integration.py` | Optional | Optional | Yes | The same entity-resolution scenarios against Memgraph. |
-| `tests/integration/neo4j/test_neo4j_community_detection_integration.py` | No | No | Yes | Weighted Leiden community detection through APOC/GDS. |
+| `tests/integration/neo4j/test_neo4j_community_detection_integration.py` | No | No | Yes | Weighted Leiden community detection through GDS. |
 | `tests/integration/memgraph/test_memgraph_community_detection_integration.py` | No | No | Yes | The same weighted Leiden scenario through MAGE. |
 | `tests/integration/neo4j/test_neo4j_community_publication_integration.py` | No | No | Yes | Concurrent Neo4j publication, exact layout consistency, rollback, and missing-constraint failure. |
 | `tests/integration/memgraph/test_memgraph_community_publication_integration.py` | No | No | Yes | The same publication scenarios against Memgraph. |
