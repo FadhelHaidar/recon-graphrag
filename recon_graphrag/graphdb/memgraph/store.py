@@ -305,7 +305,7 @@ class MemgraphGraphStore(BaseGraphStore):
             legacy_inputs = self.execute_query(
                 """
                 MATCH (n)
-                WHERE id(n) IN $node_ids
+                WHERE id(n) IN [nid IN $node_ids | toInteger(nid)]
                   AND n.embedding_input_fingerprint IS NULL
                 RETURN id(n) AS id, labels(n) AS labels,
                        n.name AS name, n.description AS description,
@@ -316,6 +316,11 @@ class MemgraphGraphStore(BaseGraphStore):
             snapshots = {node["id"]: node for node in legacy_inputs}
             for row in rows:
                 snapshot = snapshots.get(row["id"])
+                if snapshot is None and isinstance(row["id"], str):
+                    try:
+                        snapshot = snapshots.get(int(row["id"]))
+                    except ValueError:
+                        snapshot = None
                 if snapshot is None:
                     continue
                 # Chunks carry text, not an entity name/description pair: certify
@@ -340,7 +345,7 @@ class MemgraphGraphStore(BaseGraphStore):
             f"""
             UNWIND $rows AS row
             MATCH (n)
-            WHERE id(n) = row.id
+            WHERE id(n) = toInteger(row.id)
               AND (row.content_fingerprint IS NULL
                    OR n.embedding_input_fingerprint = row.content_fingerprint
                    OR (n.embedding_input_fingerprint IS NULL
@@ -778,6 +783,39 @@ class MemgraphGraphStore(BaseGraphStore):
             },
         )
 
+    def _get_unembedded_chunks_excluding(
+        self,
+        graph_name: str,
+        limit: int = 500,
+        model_fingerprint: str | None = None,
+        *,
+        exclude_ids: list[str | int] | None = None,
+    ) -> list[dict]:
+        query = """
+        MATCH (c:Chunk {graph_name: $graph_name})
+        WHERE NOT (id(c) IN $exclude_ids)
+          AND c.text IS NOT NULL
+          AND (c.embedding IS NULL
+               OR ($model_fingerprint IS NOT NULL
+                   AND coalesce(c.embedding_model_fingerprint, '') <> $model_fingerprint)
+               OR c.embedding_content_fingerprint IS NULL
+               OR (c.embedding_input_fingerprint IS NOT NULL
+                   AND c.embedding_content_fingerprint <> c.embedding_input_fingerprint))
+        RETURN id(c) AS id,
+               c.id AS chunk_id,
+               c.text AS text
+        LIMIT $limit
+        """
+        return self.execute_query(
+            query,
+            {
+                "graph_name": graph_name,
+                "limit": limit,
+                "model_fingerprint": model_fingerprint,
+                "exclude_ids": exclude_ids or [],
+            },
+        )
+
     def get_entities_needing_summary(
         self, graph_name: str, limit: int = 500
     ) -> list[dict]:
@@ -788,7 +826,7 @@ class MemgraphGraphStore(BaseGraphStore):
         RETURN id(e) AS id,
                e.id AS entity_id,
                coalesce(e.name, e.title, e.id) AS name,
-               coalesce(e.type, last(labels(e))) AS type,
+               coalesce(e.type, head([l IN labels(e) WHERE l <> '__Entity__']), 'Entity') AS type,
                e.descriptions AS descriptions,
                properties(e) AS props
         LIMIT $limit
@@ -830,6 +868,14 @@ class MemgraphGraphStore(BaseGraphStore):
             e.description = CASE
                 WHEN row.description IS NULL THEN e.description
                 ELSE row.description
+            END,
+            e.embedding = CASE
+                WHEN row.description IS NULL THEN e.embedding
+                ELSE NULL
+            END,
+            e.embedding_content_fingerprint = CASE
+                WHEN row.description IS NULL THEN e.embedding_content_fingerprint
+                ELSE NULL
             END,
             e.embedding_input_fingerprint = CASE
                 WHEN row.description IS NULL THEN e.embedding_input_fingerprint

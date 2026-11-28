@@ -55,10 +55,36 @@ def test_neo4j_locks_before_freshness_guard(store):
     execute = store.execute_query
     assert isinstance(execute, MagicMock)
     query = execute.call_args.args[0]
-    lock = "SET n.embedding_input_fingerprint = n.embedding_input_fingerprint + ''"
+    lock = "SET n.__recon_embedding_write_lock = true"
+    unlock = "REMOVE n.__recon_embedding_write_lock"
     assert query.index("WHERE elementId(n) = row.id") < query.index(lock)
-    assert query.index(lock) < query.index("WHERE (row.content_fingerprint IS NULL")
+    assert query.index(lock) < query.index(unlock)
+    assert query.index(unlock) < query.index("WHERE (row.content_fingerprint IS NULL")
+    assert "n.embedding_input_fingerprint + ''" not in query
     assert "WITH n, row\n            CALL db.create.setNodeVectorProperty" in query
+
+
+def test_memgraph_upsert_vectors_coerces_integer_node_ids(store):
+    if not isinstance(store, MemgraphGraphStore):
+        pytest.skip("Memgraph-specific id coercion")
+    snapshot = {"id": 1, "labels": ["Person"], "name": None, "description": "Alice"}
+    fingerprint = entity_embedding_fingerprint(
+        labels=["Person"], name=None, description="Alice"
+    )
+    store.execute_query.side_effect = [[snapshot], []]
+
+    store.upsert_vectors(
+        ["1"],
+        "embedding",
+        [[0.1]],
+        content_fingerprints=[fingerprint],
+        model_fingerprint="model",
+    )
+
+    read, write = store.execute_query.call_args_list
+    assert "WHERE id(n) IN [nid IN $node_ids | toInteger(nid)]" in read.args[0]
+    assert "WHERE id(n) = toInteger(row.id)" in write.args[0]
+    assert write.args[1]["rows"][0]["legacy_input"] == snapshot
 
 
 @pytest.mark.parametrize("vectors,fingerprints,message", [

@@ -317,8 +317,9 @@ class Neo4jGraphStore(BaseGraphStore):
             UNWIND $rows AS row
             MATCH (n)
             WHERE elementId(n) = row.id
-            // Acquire the write lock before checking freshness; plain self-assignment does not lock.
-            SET n.embedding_input_fingerprint = n.embedding_input_fingerprint + ''
+            // Acquire the write lock via a transient property before checking freshness.
+            SET n.__recon_embedding_write_lock = true
+            REMOVE n.__recon_embedding_write_lock
             WITH n, row
             WHERE (row.content_fingerprint IS NULL
                    OR n.embedding_input_fingerprint = row.content_fingerprint
@@ -763,6 +764,39 @@ class Neo4jGraphStore(BaseGraphStore):
             },
         )
 
+    def _get_unembedded_chunks_excluding(
+        self,
+        graph_name: str,
+        limit: int = 500,
+        model_fingerprint: str | None = None,
+        *,
+        exclude_ids: list[str | int] | None = None,
+    ) -> list[dict]:
+        query = """
+        MATCH (c:Chunk {graph_name: $graph_name})
+        WHERE NOT (elementId(c) IN $exclude_ids)
+          AND c.text IS NOT NULL
+          AND (c.embedding IS NULL
+               OR ($model_fingerprint IS NOT NULL
+                   AND coalesce(c.embedding_model_fingerprint, '') <> $model_fingerprint)
+               OR c.embedding_content_fingerprint IS NULL
+               OR (c.embedding_input_fingerprint IS NOT NULL
+                   AND c.embedding_content_fingerprint <> c.embedding_input_fingerprint))
+        RETURN elementId(c) AS id,
+               c.id AS chunk_id,
+               c.text AS text
+        LIMIT $limit
+        """
+        return self.execute_query(
+            query,
+            {
+                "graph_name": graph_name,
+                "limit": limit,
+                "model_fingerprint": model_fingerprint,
+                "exclude_ids": exclude_ids or [],
+            },
+        )
+
     def get_entities_needing_summary(
         self, graph_name: str, limit: int = 500
     ) -> list[dict]:
@@ -773,7 +807,7 @@ class Neo4jGraphStore(BaseGraphStore):
         RETURN elementId(e) AS id,
                e.id AS entity_id,
                coalesce(e.name, e.title, e.id) AS name,
-               coalesce(e.type, last(labels(e))) AS type,
+               coalesce(e.type, head([l IN labels(e) WHERE l <> '__Entity__']), 'Entity') AS type,
                e.descriptions AS descriptions,
                properties(e) AS props
         LIMIT $limit
@@ -815,6 +849,14 @@ class Neo4jGraphStore(BaseGraphStore):
             e.description = CASE
                 WHEN row.description IS NULL THEN e.description
                 ELSE row.description
+            END,
+            e.embedding = CASE
+                WHEN row.description IS NULL THEN e.embedding
+                ELSE NULL
+            END,
+            e.embedding_content_fingerprint = CASE
+                WHEN row.description IS NULL THEN e.embedding_content_fingerprint
+                ELSE NULL
             END,
             e.embedding_input_fingerprint = CASE
                 WHEN row.description IS NULL THEN e.embedding_input_fingerprint

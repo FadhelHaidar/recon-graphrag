@@ -139,3 +139,45 @@ async def test_embed_chunks_terminates_when_batch_never_clears(fake_embedder):
 
     assert store.upserts == []
     assert store.fetches == 2  # first attempt, then the repeat that trips the guard
+
+
+@pytest.mark.asyncio
+async def test_embed_chunks_excludes_failed_chunks_so_later_batches_make_progress(
+    fake_embedder,
+):
+    class ExcludingChunkStore:
+        def __init__(self, chunks):
+            self._chunks = list(chunks)
+            self.excluded_history = []
+            self.upserts = []
+
+        def _get_unembedded_chunks_excluding(
+            self, graph_name, limit=500, model_fingerprint=None, *, exclude_ids=None
+        ):
+            excluded = set(exclude_ids or [])
+            self.excluded_history.append(list(exclude_ids or []))
+            return [c for c in self._chunks if c["id"] not in excluded][:limit]
+
+        def upsert_vectors(self, ids, property_name, vectors, **kwargs):
+            self.upserts.append((ids, property_name, vectors, kwargs))
+            done = set(ids)
+            self._chunks = [c for c in self._chunks if c["id"] not in done]
+
+    async def embed(text):
+        if text == "bad":
+            raise RuntimeError("embedder down")
+        return [3.0, 4.0]
+
+    fake_embedder.async_embed_query = AsyncMock(side_effect=embed)
+    store = ExcludingChunkStore(
+        chunks=[
+            {"id": "c1", "chunk_id": "doc:0:0", "text": "bad"},
+            {"id": "c2", "chunk_id": "doc:0:1", "text": "good-1"},
+            {"id": "c3", "chunk_id": "doc:0:2", "text": "good-2"},
+        ]
+    )
+
+    await ChunkEmbedder(cast(GraphStore, store), fake_embedder).embed_chunks(batch_size=1)
+
+    assert [ids for ids, _, _, _ in store.upserts] == [["c2"], ["c3"]]
+    assert "c1" in store.excluded_history[1]
