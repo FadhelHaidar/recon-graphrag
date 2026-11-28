@@ -76,12 +76,15 @@ class TextChunker:
         chunks = []
         step = self.chunk_size - self.chunk_overlap
 
-        for index, start in enumerate(range(0, len(text), step)):
+        for start in range(0, len(text), step):
             end = min(start + self.chunk_size, len(text))
             chunk_text = text[start:end]
             if not chunk_text.strip():
+                if end >= len(text):
+                    break
                 continue
 
+            index = len(chunks)
             chunks.append(
                 TextChunk(
                     id=f"{document_id}:chunk:{index}",
@@ -230,13 +233,16 @@ class PageWindowBuilder:
         chunks = []
         step = self.window_size - self.window_overlap
 
-        for index, start in enumerate(range(0, len(pages), step)):
+        for start in range(0, len(pages), step):
             end = min(start + self.window_size, len(pages))
             window_pages = pages[start:end]
             text = "\n\n".join(_page_text(page) for page in window_pages)
             if not text.strip():
+                if end >= len(pages):
+                    break
                 continue
 
+            index = len(chunks)
             chunks.append(
                 TextChunk(
                     id=f"{document_id}:pages:{start + 1}-{end}",

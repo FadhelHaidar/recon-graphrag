@@ -21,6 +21,7 @@ from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.graphdb.cypher import (
     escape_cypher_identifier,
 )
+from recon_graphrag.graphdb.memgraph.entity_resolution import _MemgraphEntityResolver
 from recon_graphrag.models.types import IndexConfig
 
 logger = logging.getLogger(__name__)
@@ -427,6 +428,86 @@ class IndexManager:
             """
         )
 
+    async def resolve_entities_exact(
+        self,
+        graph_name: str = "entity-graph",
+        resolve_property: str = "name",
+        dry_run: bool = False,
+    ) -> dict:
+        resolver = _MemgraphEntityResolver(self.graph_store)
+        return await resolver.resolve_exact(
+            graph_name=graph_name,
+            resolve_property=resolve_property,
+            dry_run=dry_run,
+        )
+
+    async def resolve_entities_normalized(
+        self,
+        graph_name: str = "entity-graph",
+        resolve_property: str = "name",
+        dry_run: bool = False,
+    ) -> dict:
+        resolver = _MemgraphEntityResolver(self.graph_store)
+        return await resolver.resolve_normalized(
+            graph_name=graph_name,
+            resolve_property=resolve_property,
+            dry_run=dry_run,
+        )
+
+    async def resolve_entities_fuzzy(
+        self,
+        graph_name: str = "entity-graph",
+        resolve_property: str = "name",
+        dry_run: bool = False,
+        merge_threshold: float = 95.0,
+        review_threshold: float = 85.0,
+        max_candidates_per_entity: int = 20,
+    ) -> dict:
+        resolver = _MemgraphEntityResolver(self.graph_store)
+        return await resolver.resolve_fuzzy(
+            graph_name=graph_name,
+            resolve_property=resolve_property,
+            dry_run=dry_run,
+            merge_threshold=merge_threshold,
+            review_threshold=review_threshold,
+            max_candidates_per_entity=max_candidates_per_entity,
+        )
+
+    async def resolve_entities_hybrid(
+        self,
+        graph_name: str = "entity-graph",
+        resolve_property: str = "name",
+        dry_run: bool = False,
+        merge_threshold: float = 95.0,
+        review_threshold: float = 85.0,
+        max_candidates_per_entity: int = 20,
+        aliases: Optional[dict] = None,
+        embedder=None,
+        llm=None,
+        llm_guidance: Optional[str] = None,
+        allow_ai_auto_merge: bool = False,
+        context_properties: Optional[dict[str, list[str]] | list[str]] = None,
+        conflict_properties: Optional[dict[str, list[str]] | list[str]] = None,
+        context_mode: str = "safe_defaults",
+    ) -> dict:
+        resolver = _MemgraphEntityResolver(self.graph_store)
+        return await resolver.resolve_hybrid(
+            graph_name=graph_name,
+            resolve_property=resolve_property,
+            dry_run=dry_run,
+            merge_threshold=merge_threshold,
+            review_threshold=review_threshold,
+            max_candidates_per_entity=max_candidates_per_entity,
+            aliases=aliases,
+            embedder=embedder or self.embedder,
+            llm=llm,
+            llm_guidance=llm_guidance,
+            allow_ai_auto_merge=allow_ai_auto_merge,
+            context_properties=context_properties,
+            conflict_properties=conflict_properties,
+            context_mode=context_mode,
+        )
+
     def verify(self):
         """Print current graph schema info: indexes, node counts, relationship counts."""
         print("\n=== Indexes ===")
@@ -447,7 +528,7 @@ class IndexManager:
 
         print("\n=== Relationship Counts ===")
         rels = self.graph_store.execute_query(
-            "MATCH ()-[r]-() RETURN type(r) AS type, count(*) AS count "
+            "MATCH ()-[r]->() RETURN type(r) AS type, count(*) AS count "
             "ORDER BY count DESC LIMIT 20"
         )
         for rec in rels:

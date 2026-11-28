@@ -473,3 +473,55 @@ def test_drop_indexes_keeps_the_generation_constraint():
     manager._drop_indexes()
 
     assert not any("DROP CONSTRAINT" in query for query, _ in store.calls)
+
+
+def test_verify_uses_directed_relationship_count():
+    store = FakeGraphStore()
+    manager = IndexManager(cast(GraphStore, store), embedding_dim=42)
+
+    manager.verify()
+
+    rel_queries = [q for q, _ in store.calls if "RETURN type(r) AS type" in q]
+    assert len(rel_queries) == 1
+    assert "MATCH ()-[r]->()" in rel_queries[0]
+    assert "MATCH ()-[r]-()" not in rel_queries[0]
+
+
+@pytest.mark.asyncio
+async def test_memgraph_index_manager_resolve_entities_delegates_to_resolver():
+    class ResolverFakeStore(FakeGraphStore):
+        def execute_query(self, query: str, parameters: dict | None = None):
+            stripped = query.strip()
+            self.calls.append((stripped, parameters or {}))
+            if "MATCH (e:__Entity__)" in stripped and "id(e) AS node_id" in stripped:
+                return [
+                    {
+                        "node_id": 1,
+                        "entity_id": "e1",
+                        "graph_name": "movie-graph",
+                        "resolve_value": "OpenAI",
+                        "labels": ["__Entity__", "Organization"],
+                        "properties": {},
+                    },
+                    {
+                        "node_id": 2,
+                        "entity_id": "e2",
+                        "graph_name": "movie-graph",
+                        "resolve_value": "openai",
+                        "labels": ["__Entity__", "Organization"],
+                        "properties": {},
+                    },
+                ]
+            return []
+
+    store = ResolverFakeStore()
+    manager = IndexManager(cast(GraphStore, store), embedding_dim=42)
+
+    result = await manager.resolve_entities_normalized(
+        graph_name="movie-graph",
+        dry_run=True,
+    )
+
+    assert result["strategy"] == "normalized"
+    assert result["merged_groups"] == 1
+    assert any(params.get("graph_name") == "movie-graph" for _, params in store.calls)

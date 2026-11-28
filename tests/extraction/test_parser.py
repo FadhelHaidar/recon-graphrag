@@ -316,3 +316,28 @@ def test_parser_preserves_default_explicit_key_trust():
     }]}))
     # Trust metadata belongs to the SDK, not an LLM-controlled output field.
     assert result.nodes[0].canonical_key_trusted is True
+
+
+def test_parse_extracts_embedded_json_object_without_fences():
+    parser = GraphExtractionParser()
+    content = (
+        'Here is the extracted graph:\n'
+        '{"nodes": [{"id": "p1", "label": "Person", "properties": {"name": "Alice"}}], '
+        '"relationships": []}\n'
+        'Let me know if you need more.'
+    )
+    result = parser.parse(content)
+    assert len(result.nodes) == 1
+    assert result.nodes[0].id == "p1"
+
+
+def test_assessment_parser_avoids_substring_false_positives():
+    from recon_graphrag.extraction.parser import AssessmentParser
+
+    parser = AssessmentParser()
+    assert parser.parse("No, all eyes were extracted.") is False
+    assert parser.parse("No, yesterday's events were captured.") is False
+    assert parser.parse("All eyes were captured.") is False
+    assert parser.parse("No, not yes.") is False
+    assert parser.parse("Yes, missed Bob.") is True
+    assert parser.parse("The answer is yes.") is True

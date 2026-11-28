@@ -457,3 +457,33 @@ async def test_extract_all_drains_owned_tasks_and_stops_queued_provider_calls(st
     assert cleaned.is_set()
     assert len(provider_tasks) == 2
     assert all(task.done() for task in provider_tasks)
+
+
+@pytest.mark.asyncio
+async def test_single_extract_retries_once_on_malformed_json():
+    llm = MagicMock()
+    llm.ainvoke = AsyncMock(
+        side_effect=[
+            MagicMock(content="not valid json"),
+            MagicMock(content=_make_initial_response()),
+        ]
+    )
+
+    extractor = LLMGraphExtractor(llm)
+    result = await extractor.extract("Alice acted in Inception.", _make_schema(), max_gleanings=0)
+
+    assert llm.ainvoke.await_count == 2
+    assert len(result.nodes) == 2
+    assert "not valid JSON" in llm.ainvoke.await_args_list[1].args[0]
+
+
+@pytest.mark.asyncio
+async def test_single_extract_stops_after_one_json_retry():
+    llm = MagicMock()
+    llm.ainvoke = AsyncMock(return_value=MagicMock(content="still not json"))
+
+    extractor = LLMGraphExtractor(llm)
+    with pytest.raises(json.JSONDecodeError):
+        await extractor.extract("Alice acted in Inception.", _make_schema(), max_gleanings=0)
+
+    assert llm.ainvoke.await_count == 2

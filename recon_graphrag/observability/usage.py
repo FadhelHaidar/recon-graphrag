@@ -232,6 +232,21 @@ class TokenUsageLedger:
         with self._lock:
             self._data.pop(run_id, None)
 
+    def _merge_summary(self, target_run_id: str, summary: dict) -> None:
+        """Add stage totals from a child run summary into ``target_run_id``."""
+        stages_dict = summary.get("stages") or {}
+        if not stages_dict:
+            return
+        with self._lock:
+            target_stages = self._data.setdefault(target_run_id, {})
+            for stage, counts in stages_dict.items():
+                totals = target_stages.setdefault(stage, TokenTotals())
+                totals.calls += int(counts.get("calls", 0))
+                totals.input_tokens += int(counts.get("input_tokens", 0))
+                totals.output_tokens += int(counts.get("output_tokens", 0))
+                totals.total_tokens += int(counts.get("total_tokens", 0))
+                totals.estimated_calls += int(counts.get("estimated_calls", 0))
+
 
 # Module-level default ledger used when callers do not supply one.
 _default_ledger: TokenUsageLedger = TokenUsageLedger()

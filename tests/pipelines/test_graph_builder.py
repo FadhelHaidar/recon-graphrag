@@ -662,6 +662,62 @@ async def test_build_from_documents_token_usage_is_per_document(
 
 
 @pytest.mark.asyncio
+async def test_build_from_documents_isolates_token_usage_under_concurrency(
+    movie_schema, fake_embedder, fake_writer
+):
+    from recon_graphrag.llm.base import LLMResponse, LLMUsage
+
+    started_both = asyncio.Event()
+    in_flight = 0
+
+    class ConcurrentLLM:
+        model_name = "test-model"
+
+        def invoke(self, prompt, **kwargs):
+            return LLMResponse(content='{"nodes": [], "relationships": []}')
+
+        async def ainvoke(self, prompt, **kwargs):
+            nonlocal in_flight
+            in_flight += 1
+            if in_flight >= 2:
+                started_both.set()
+            await asyncio.wait_for(started_both.wait(), timeout=2)
+            tokens = 100 if "ALPHA_DOC" in prompt else 10
+            return LLMResponse(
+                content='{"nodes": [], "relationships": []}',
+                usage=LLMUsage(request_tokens=tokens, response_tokens=5),
+            )
+
+    pipeline = GraphBuilderPipeline(
+        graph_store=FakeGraphStore(),
+        llm=ConcurrentLLM(),
+        embedder=fake_embedder,
+        graph_writer=fake_writer,
+        perform_entity_resolution=False,
+        embed_entities=False,
+        summarize_descriptions=False,
+    )
+
+    results = await pipeline.build_from_documents(
+        [
+            {"text": "ALPHA_DOC body", "metadata": {"source": "doc-a"}},
+            {"text": "BETA_DOC body", "metadata": {"source": "doc-b"}},
+        ],
+        schema=movie_schema,
+        document_concurrency=2,
+        chunk_size=100,
+        chunk_overlap=0,
+        chunk_unit="characters",
+        max_gleanings=0,
+    )
+
+    assert results[0]["token_usage"]["totals"]["calls"] == 1
+    assert results[0]["token_usage"]["totals"]["input_tokens"] == 100
+    assert results[1]["token_usage"]["totals"]["calls"] == 1
+    assert results[1]["token_usage"]["totals"]["input_tokens"] == 10
+
+
+@pytest.mark.asyncio
 async def test_build_from_documents_envelope_validation(
     movie_schema, fake_llm, fake_embedder, fake_writer
 ):

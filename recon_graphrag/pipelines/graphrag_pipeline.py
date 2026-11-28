@@ -16,6 +16,7 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from tqdm.asyncio import tqdm_asyncio
 
@@ -49,6 +50,7 @@ from recon_graphrag.extraction.validator import SchemaValidator
 from recon_graphrag.graphdb.base import GraphStore, GraphWriter
 from recon_graphrag.llm.base import BaseLLM
 from recon_graphrag.observability import (
+    UsageTrackingLLM,
     render_usage_table,
     run_scope,
     track_usage,
@@ -328,18 +330,13 @@ class GraphBuilderPipeline:
         if extract_claims:
             self.extractor.require_claim_output_support()
 
-        with run_scope():
+        with run_scope() as batch_scope:
             batch_abort = asyncio.Event()
 
             # Extract + write each document concurrently. Whole-graph finalization
             # (resolution, summarization, embedding) runs once afterward instead of
             # once per document, which would rescan the whole graph N times and race
             # when document_concurrency > 1.
-            #
-            # ponytail: before/after usage_delta attributes tokens by wall-clock
-            # window, not call-site, so with document_concurrency > 1 concurrent
-            # documents can bleed into each other's counts. Exact when
-            # document_concurrency=1 (the default).
             async def _build_one(envelope: dict) -> dict | None:
                 if batch_abort.is_set():
                     return None
@@ -352,39 +349,51 @@ class GraphBuilderPipeline:
 
             async def _ingest_one(envelope: dict) -> dict:
                 metadata = envelope.get("metadata") or {}
-                before = usage_snapshot(self.llm)
-                if "text" in envelope:
-                    result = await self._ingest_text(
-                        text=envelope["text"],
-                        metadata=metadata,
-                        schema=schema,
-                        extraction_concurrency=extraction_concurrency,
-                        max_gleanings=max_gleanings,
-                        extract_claims=extract_claims,
-                        chunk_size=chunk_size,
-                        chunk_overlap=chunk_overlap,
-                        chunk_unit=chunk_unit,
-                        token_counter=token_counter,
-                        token_encoding=token_encoding,
-                        finalize=False,
-                        batch_abort=batch_abort,
-                    )
-                else:
-                    result = await self._build_from_pages_envelope(
-                        pages=envelope["pages"],
-                        metadata=metadata,
-                        schema=schema,
-                        extraction_concurrency=extraction_concurrency,
-                        max_gleanings=max_gleanings,
-                        extract_claims=extract_claims,
-                        window_size=window_size,
-                        window_overlap=window_overlap,
-                        finalize=False,
-                        batch_abort=batch_abort,
-                    )
-                after = usage_snapshot(self.llm)
-                if after is not None:
-                    result["token_usage"] = usage_delta(before, after)
+                doc_run_id = (
+                    f"{batch_scope.id}:doc:{uuid4().hex}"
+                    if batch_scope.id
+                    else str(uuid4())
+                )
+                with run_scope(run_id=doc_run_id):
+                    if "text" in envelope:
+                        result = await self._ingest_text(
+                            text=envelope["text"],
+                            metadata=metadata,
+                            schema=schema,
+                            extraction_concurrency=extraction_concurrency,
+                            max_gleanings=max_gleanings,
+                            extract_claims=extract_claims,
+                            chunk_size=chunk_size,
+                            chunk_overlap=chunk_overlap,
+                            chunk_unit=chunk_unit,
+                            token_counter=token_counter,
+                            token_encoding=token_encoding,
+                            finalize=False,
+                            batch_abort=batch_abort,
+                        )
+                    else:
+                        result = await self._build_from_pages_envelope(
+                            pages=envelope["pages"],
+                            metadata=metadata,
+                            schema=schema,
+                            extraction_concurrency=extraction_concurrency,
+                            max_gleanings=max_gleanings,
+                            extract_claims=extract_claims,
+                            window_size=window_size,
+                            window_overlap=window_overlap,
+                            finalize=False,
+                            batch_abort=batch_abort,
+                        )
+                    doc_usage = usage_snapshot(self.llm)
+                if isinstance(self.llm, UsageTrackingLLM):
+                    self.llm._ledger.forget(doc_run_id)
+                if doc_usage is not None:
+                    result["token_usage"] = {
+                        "totals": doc_usage["totals"],
+                        "stages": doc_usage["stages"],
+                    }
+                    if batch_scope.id and isinstance(self.llm, UsageTrackingLLM):
+                        self.llm._ledger._merge_summary(batch_scope.id, doc_usage)
                 return result
 
             # Fixed workers over an iterator: only ``document_concurrency`` tasks
@@ -528,11 +537,10 @@ class GraphBuilderPipeline:
         assembly_schema = GraphSchema(list(assembly_node_types.values()), [])
 
         with run_scope():
-            text = "\n\n".join(row_text(row) for row in rows)
-            document_id = file_document_id or self._make_document_id(
-                text=text, metadata=metadata
+            text_hash = self._hash_rows(rows)
+            document_id = file_document_id or self._make_document_id_from_hash(
+                text_hash=text_hash, metadata=metadata
             )
-            text_hash = self._hash_text(text)
             logger.info(
                 "graph build start from rows: document_id=%s rows=%s",
                 document_id,
@@ -679,10 +687,26 @@ class GraphBuilderPipeline:
                 for anchor_key, anchor_identity, rel_type in llm_rows[chunk.id]:
                     if not anchor_key:
                         continue
+                    anchor_label = anchor_key.split(":", 1)[0]
+                    anchor_identity_norm = anchor_identity.strip().lower()
+                    anchor_key_norm = anchor_key.strip().lower()
                     for node in validated.nodes:
                         # Skip self-links: resolution later merges the LLM
                         # node with the direct anchor when names match.
-                        if node.id.strip().lower() == anchor_identity.lower():
+                        node_id_norm = node.id.strip().lower()
+                        raw_name = node.properties.get("name")
+                        node_name_norm = (
+                            raw_name.strip().lower()
+                            if isinstance(raw_name, str)
+                            else ""
+                        )
+                        if node_id_norm in (anchor_identity_norm, anchor_key_norm):
+                            continue
+                        if (
+                            node.label == anchor_label
+                            and node_name_norm
+                            and node_name_norm == anchor_identity_norm
+                        ):
                             continue
                         target.relationships.append(
                             ExtractedRelationship(
@@ -1170,6 +1194,25 @@ class GraphBuilderPipeline:
 
     def _hash_text(self, text: str) -> str:
         return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _hash_rows(rows: list[dict]) -> str:
+        """Hash row texts incrementally with identical output to joining with '\\n\\n'."""
+        hasher = hashlib.sha256()
+        for index, row in enumerate(rows):
+            if index > 0:
+                hasher.update(b"\n\n")
+            hasher.update(row_text(row).encode("utf-8"))
+        return hasher.hexdigest()
+
+    def _make_document_id_from_hash(self, text_hash: str, metadata: dict) -> str:
+        explicit = metadata.get("document_id")
+        if explicit:
+            return str(explicit)
+        source = metadata.get("source") or metadata.get("title")
+        if source:
+            return f"doc:{self._hash_text(str(source))[:16]}"
+        return f"doc:{text_hash[:16]}"
 
     def _file_document_id(
         self, path: str | Path, worksheet: str | None = None
