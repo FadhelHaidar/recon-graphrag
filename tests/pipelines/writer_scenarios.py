@@ -167,7 +167,11 @@ class StatefulFakeGraphStore:
                 and claim["chunk_id"] in chunk_ids
             ):
                 rows.append(
-                    {"evidence_id": None, "claim_id": claim.get("entity_id")}
+                    {
+                        "evidence_id": None,
+                        "claim_id": claim.get("entity_id"),
+                        "claim_object_id": claim.get("object_entity_id"),
+                    }
                 )
         return rows
 
@@ -368,11 +372,22 @@ class StatefulFakeGraphStore:
     def _delete_orphan_entities(self, entity_ids: list[str], graph_name: str) -> list:
         connected = {
             entity_id
-            for _, source_id, target_id, _ in self._relationships
+            for rel_graph, source_id, target_id, rel_type in self._relationships
+            if rel_graph == graph_name and rel_type != "IN_COMMUNITY"
             for entity_id in (source_id, target_id)
         }
-        connected |= {entity_id for _, _, entity_id in self._evidence}
-        connected |= {claim["entity_id"] for claim in self._claims.values()}
+        connected |= {
+            entity_id
+            for ev_graph, _, entity_id in self._evidence
+            if ev_graph == graph_name
+        }
+        connected |= {
+            entity_id
+            for claim in self._claims.values()
+            if claim.get("graph_name") == graph_name
+            for entity_id in (claim.get("entity_id"), claim.get("object_entity_id"))
+            if entity_id
+        }
         for entity_id in entity_ids:
             if entity_id in connected:
                 continue
@@ -405,6 +420,7 @@ class StatefulFakeGraphStore:
                 "id": claim["id"],
                 "chunk_id": claim["chunk_id"],
                 "entity_id": claim.get("entity_id"),
+                "object_entity_id": claim.get("object_entity_id"),
             }
             for claim in self._claims.values()
             if claim["graph_name"] == params["graph_name"]

@@ -1047,6 +1047,10 @@ class GraphBuilderPipeline:
 
     async def _backfill_descriptions(self):
         """Set description = '' on __Entity__ nodes missing the property."""
+        scoped = getattr(self.graph_store, "_backfill_descriptions_for_graph", None)
+        if callable(scoped):
+            await asyncio.to_thread(scoped, self.graph_name)
+            return
         await asyncio.to_thread(self.graph_store.backfill_descriptions)
 
     async def _resolve_entities(self):
@@ -1151,6 +1155,9 @@ class GraphBuilderPipeline:
         await self._embed_entities(require_complete=True)
 
     async def _validate_graph_build(self) -> dict:
+        scoped = getattr(self.graph_store, "_validate_graph_build_for_graph", None)
+        if callable(scoped):
+            return await asyncio.to_thread(scoped, self.graph_name)
         return await asyncio.to_thread(self.graph_store.validate_graph_build)
 
     def _graph_store_name(self) -> str:

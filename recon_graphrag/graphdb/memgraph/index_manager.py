@@ -374,7 +374,7 @@ class IndexManager:
         verify_memgraph_community_generation_constraint(self.graph_store)
 
     # Labels whose per-graph (graph_name, id) pair must be unique.
-    _UID_LABELS = ("Document", "Chunk", "__Entity__")
+    _UID_LABELS = ("Document", "Chunk", "__Entity__", "Claim")
 
     def _create_uid_constraints(self):
         for label in self._UID_LABELS:

@@ -188,3 +188,116 @@ def test_endpoint_owned_by_another_document_is_accepted() -> None:
     assert stats["relationships"] == 1
     assert stats["evidence_links"] == 1
     assert stats["claims"] == 1
+
+
+def test_write_entities_query_returns_confirmed_count() -> None:
+    store = FakeGraphStore()
+    make_writer(store).write_graph_document(make_graph_document())
+
+    entity_queries = [
+        query for query in store.queries if "UNWIND $entities AS row" in query
+    ]
+    assert entity_queries
+    for query in entity_queries:
+        assert "RETURN count(*) AS written" in query
+
+
+def test_claim_with_missing_object_entity_fails_before_any_write() -> None:
+    store = StatefulFakeGraphStore()
+    document = make_document(
+        entities=[
+            EntityRecord(id="person:1", type="Person", properties={"name": "Alice"})
+        ],
+        chunks=[ChunkRecord(id="chunk:1", document_id="doc:1", text="hi", index=0)],
+        claims=[
+            ClaimRecord(
+                id="claim:1",
+                entity_id="person:1",
+                object_entity_id="org:missing",
+                claim_type="EMPLOYMENT",
+                description="works at missing org",
+                source=SourceReference(document_id="doc:1", chunk_id="chunk:1"),
+            )
+        ],
+    )
+
+    with pytest.raises(ValueError, match="org:missing"):
+        make_writer(store).write_graph_document(document)
+
+    assert write_queries(store) == []
+
+
+def test_new_document_skips_redundant_prior_evidence_and_claim_reads() -> None:
+    store = StatefulFakeGraphStore()
+    make_writer(store).write_graph_document(make_graph_document())
+
+    assert not any("RETURN c.id AS chunk_id, e.id AS entity_id" in q for q in store.queries)
+    assert not any("RETURN cl.id AS id" in q for q in store.queries)
+
+
+def test_custom_chunkless_relationship_survives_reconcile() -> None:
+    store = StatefulFakeGraphStore()
+    make_writer(store).write_graph_document(make_graph_document())
+
+    assert store.get_relationship("person:1", "movie:1", "DIRECTED") is not None
+    assert store.get_relationship("person:2", "movie:1", "ACTED_IN") is not None
+
+
+def test_write_claims_sets_uid_and_orphan_cleanup_protects_claim_objects() -> None:
+    store = StatefulFakeGraphStore()
+    writer = make_writer(store)
+
+    writer.write_graph_document(
+        make_document(
+            document_id="doc:1",
+            entities=[
+                EntityRecord(id="person:1", type="Person", properties={"name": "Alice"}),
+                EntityRecord(id="org:1", type="Organization", properties={"name": "Acme"}),
+            ],
+            chunks=[ChunkRecord(id="doc:1:c0", document_id="doc:1", text="hi", index=0)],
+            evidence_links=[EvidenceLink(chunk_id="doc:1:c0", entity_id="org:1")],
+            claims=[
+                ClaimRecord(
+                    id="claim:1",
+                    entity_id="person:1",
+                    object_entity_id="org:1",
+                    claim_type="EMPLOYMENT",
+                    description="Alice works at Acme",
+                    source=SourceReference(document_id="doc:1", chunk_id="doc:1:c0"),
+                )
+            ],
+        )
+    )
+
+    claim = store.get_claim("claim:1")
+    assert claim is not None
+    assert claim["uid"] == "12:entity-graph:claim:1"
+    claim_query = next(q for q in store.queries if "MERGE (c:Claim" in q)
+    assert "c.uid = row.uid" in claim_query
+
+    # Replacing doc:1 removes org:1 from submitted entities and evidence links,
+    # but claim:1 still references org:1 via object_entity_id.
+    writer.write_graph_document(
+        make_document(
+            document_id="doc:1",
+            entities=[
+                EntityRecord(id="person:1", type="Person", properties={"name": "Alice"}),
+            ],
+            chunks=[ChunkRecord(id="doc:1:c0", document_id="doc:1", text="hi", index=0)],
+            claims=[
+                ClaimRecord(
+                    id="claim:1",
+                    entity_id="person:1",
+                    object_entity_id="org:1",
+                    claim_type="EMPLOYMENT",
+                    description="Alice works at Acme",
+                    source=SourceReference(document_id="doc:1", chunk_id="doc:1:c0"),
+                )
+            ],
+        )
+    )
+
+    assert store.get_node("org:1") is not None
+    orphan_query = next(q for q in store.queries if "DETACH DELETE e" in q)
+    assert "WHERE type(r) <> 'IN_COMMUNITY'" in orphan_query
+    assert "cl.object_entity_id = e.id" in orphan_query

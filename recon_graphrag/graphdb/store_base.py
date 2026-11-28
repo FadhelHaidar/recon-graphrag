@@ -219,7 +219,49 @@ class BaseGraphStore:
             counts[key] = self._count(query)
         return counts
 
+    def _backfill_descriptions_for_graph(self, graph_name: str) -> None:
+        self.execute_query(
+            """
+            MATCH (e:__Entity__ {graph_name: $graph_name})
+            WHERE e.description IS NULL
+            SET e.description = ''
+            """,
+            {"graph_name": graph_name},
+        )
+
+    def _validate_graph_build_for_graph(self, graph_name: str) -> dict:
+        params = {"graph_name": graph_name}
+        counts = {
+            "entity_count": self._count(
+                "MATCH (e:__Entity__ {graph_name: $graph_name}) RETURN count(e) AS cnt",
+                params,
+            ),
+            "chunk_count": self._count(
+                "MATCH (c:Chunk {graph_name: $graph_name}) RETURN count(c) AS cnt",
+                params,
+            ),
+            "evidence_link_count": self._count(
+                "MATCH (:Chunk {graph_name: $graph_name})-[r:FROM_CHUNK]->"
+                "(:__Entity__ {graph_name: $graph_name}) RETURN count(r) AS cnt",
+                params,
+            ),
+            "entity_relationship_count": self._count(
+                "MATCH (:__Entity__ {graph_name: $graph_name})-[r]->"
+                "(:__Entity__ {graph_name: $graph_name}) "
+                "WHERE r.graph_name IS NULL OR r.graph_name = $graph_name "
+                "RETURN count(r) AS cnt",
+                params,
+            ),
+        }
+
+        for key, query in self._extra_validation_count_queries_for_graph().items():
+            counts[key] = self._count(query, params)
+        return counts
+
     def _extra_validation_count_queries(self) -> dict[str, str]:
+        return {}
+
+    def _extra_validation_count_queries_for_graph(self) -> dict[str, str]:
         return {}
 
     def _count(self, query: str, params: dict | None = None) -> int:

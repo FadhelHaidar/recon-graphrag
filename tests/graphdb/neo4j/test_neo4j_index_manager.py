@@ -178,7 +178,7 @@ def test_index_manager_create_indexes_uses_graph_store_methods():
         }
     ]
     constraint_calls = [call for call in store.calls if "CREATE CONSTRAINT" in call[0]]
-    assert len(constraint_calls) == 5
+    assert len(constraint_calls) == 6
     assert "(c.graph_name, c.level, c.id) IS UNIQUE" in constraint_calls[0][0]
     # Community publication: graph-scoped generation uniqueness.
     assert any(
@@ -186,8 +186,8 @@ def test_index_manager_create_indexes_uses_graph_store_methods():
         and "REQUIRE g.graph_name IS UNIQUE" in query
         for query, _ in constraint_calls
     )
-    # F8: per-label uid uniqueness for Document/Chunk/__Entity__.
-    assert sum("REQUIRE n.uid IS UNIQUE" in c[0] for c in constraint_calls) == 3
+    # F8: per-label uid uniqueness for Document/Chunk/__Entity__/Claim.
+    assert sum("REQUIRE n.uid IS UNIQUE" in c[0] for c in constraint_calls) == 4
 
 
 @pytest.mark.asyncio

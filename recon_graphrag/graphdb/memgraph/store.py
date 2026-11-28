@@ -950,3 +950,20 @@ class MemgraphGraphStore(BaseGraphStore):
                 "RETURN count(DISTINCT r) AS cnt"
             ),
         }
+
+    def _extra_validation_count_queries_for_graph(self) -> dict[str, str]:
+        return {
+            "community_count": (
+                "MATCH (c:Community {graph_name: $graph_name}) RETURN count(c) AS cnt"
+            ),
+            "community_report_count": (
+                "MATCH (c:Community {graph_name: $graph_name}) "
+                "WHERE c.report_text IS NOT NULL "
+                "RETURN count(c) AS cnt"
+            ),
+            "entity_self_loop_count": (
+                "MATCH (e:__Entity__ {graph_name: $graph_name})-[r]->(e) "
+                "WHERE type(r) <> 'IN_COMMUNITY' "
+                "RETURN count(DISTINCT r) AS cnt"
+            ),
+        }
