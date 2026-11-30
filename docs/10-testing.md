@@ -115,7 +115,7 @@ Meaning:
 | LLM extraction integration | Yes | No | No | Provider calls |
 | Store persistence smoke | No | No | Yes | Database only |
 | Community detection integration | No | No | Yes | Database only |
-| Community publication integration | No | No | Yes | Database only; requires APOC/GDS or MAGE |
+| Community publication integration | No | No | Yes | Database only; requires GDS or MAGE |
 | Report vector freshness | No | Fake | Yes | Database only; fake vectors, no provider cost |
 | Entity resolution without AI flag | No | No | Yes | Database only |
 | Entity resolution with AI flag | Yes | Yes | Yes | Provider calls and database writes |
@@ -291,7 +291,7 @@ RUN_DATABASE_INTEGRATION_TESTS=1 pytest tests/integration/memgraph/test_memgraph
 RUN_DATABASE_INTEGRATION_TESTS=1 pytest tests/integration/test_community_report_freshness.py -q
 ```
 
-The publication tests require APOC/GDS or MAGE and create the managed indexes in their fixtures. The freshness tests read the existing `community-report-embeddings` index dimension and fail with an explicit prerequisite message when the index is missing. They do not create or delete indexes. They use fake model identities and fake vectors, so they never call a live provider.
+The publication tests require GDS or MAGE and create the managed indexes in their fixtures. The freshness tests read the existing `community-report-embeddings` index dimension and fail with an explicit prerequisite message when the index is missing. They do not create or delete indexes. They use fake model identities and fake vectors, so they never call a live provider.
 
 ### Deterministic workflow (real database, fake AI)
 

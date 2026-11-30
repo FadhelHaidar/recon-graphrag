@@ -18,14 +18,10 @@ REQUIRED_ENV = ["NEO4J_URL", "NEO4J_USERNAME", "NEO4J_PASSWORD"]
 
 
 def preflight_neo4j_graph_data_science(store) -> None:
-    for label, query in (
-        ("APOC", "RETURN apoc.version() AS version"),
-        ("GDS", "RETURN gds.version() AS version"),
-    ):
-        try:
-            store.execute_query(query)
-        except Exception as exc:
-            pytest.fail(f"Neo4j {label} preflight failed: {exc}")
+    try:
+        store.execute_query("RETURN gds.version() AS version")
+    except Exception as exc:
+        pytest.fail(f"Neo4j GDS preflight failed: {exc}")
 
 
 def cleanup_neo4j_community_graph(store) -> None:

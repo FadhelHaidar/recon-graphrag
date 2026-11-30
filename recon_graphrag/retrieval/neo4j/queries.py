@@ -1,7 +1,7 @@
 """Neo4j-specific Cypher query templates used by the Neo4j graph store.
 
 Shared templates live in ``retrieval._queries``; this module binds the Neo4j
-dialect choices (``elementId`` internal-id, no vector-order tie-break).
+dialect choices (no vector-order tie-break).
 Generic retrieval consumers should call GraphStore methods instead of importing
 backend query templates directly.
 """
@@ -23,7 +23,7 @@ LOCAL_RETRIEVAL_QUERY_RANKED_SOURCES = local_retrieval_query(
 DRIFT_RETRIEVAL_QUERY_RANKED_SOURCES = drift_retrieval_query(
     order_by_score=False, rank_sources=True
 )
-COMMUNITY_RANKED_CONTEXT_QUERY = ranked_context_query(id_func="elementId")
+COMMUNITY_RANKED_CONTEXT_QUERY = ranked_context_query()
 
 __all__ = [
     "DEFAULT_LOCAL_RETRIEVAL_QUERY",

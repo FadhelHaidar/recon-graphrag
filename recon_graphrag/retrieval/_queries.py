@@ -356,6 +356,6 @@ def drift_retrieval_query(*, order_by_score: bool, rank_sources: bool = False) -
     return core + (_ORDER_BY_SCORE if order_by_score else "")
 
 
-def ranked_context_query(*, id_func: str) -> str:
-    """Degree-ranked community context query for the given internal-id function."""
-    return _RANKED_CONTEXT_CORE.replace("__IDFUNC__", id_func)
+def ranked_context_query() -> str:
+    """Return the degree-ranked community context query."""
+    return _RANKED_CONTEXT_CORE
