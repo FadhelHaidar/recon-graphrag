@@ -60,31 +60,41 @@ class ChunkEmbedder:
         """
         total = 0
         semaphore = asyncio.Semaphore(self.concurrency)
-        last_batch_ids: frozenset | None = None
+        attempted_ids: set[str | int] = set()
         model_fingerprint = self.model_fingerprint
+        fetch_excluding = getattr(
+            self.graph_store, "_get_unembedded_chunks_excluding", None
+        )
 
         while True:
-            chunks = await asyncio.to_thread(
-                self.graph_store.get_unembedded_chunks,
-                graph_name=self.graph_name,
-                limit=batch_size,
-                model_fingerprint=model_fingerprint,
-            )
+            if callable(fetch_excluding):
+                chunks = await asyncio.to_thread(
+                    fetch_excluding,
+                    graph_name=self.graph_name,
+                    limit=batch_size,
+                    model_fingerprint=model_fingerprint,
+                    exclude_ids=list(attempted_ids),
+                )
+            else:
+                chunks = await asyncio.to_thread(
+                    self.graph_store.get_unembedded_chunks,
+                    graph_name=self.graph_name,
+                    limit=batch_size,
+                    model_fingerprint=model_fingerprint,
+                )
             if not chunks:
                 break
 
-            # No-forward-progress guard: persistent embed failures, or an upsert
-            # that does not clear the missing-vector condition, would otherwise
-            # loop here forever.
-            batch_ids = frozenset(chunk["id"] for chunk in chunks)
-            if batch_ids == last_batch_ids:
+            # Keep termination protection even if an adapter ignores exclusions.
+            chunks = [chunk for chunk in chunks if chunk["id"] not in attempted_ids]
+            if not chunks:
                 logger.warning(
                     "stopping: %s chunks could not be embedded (no progress); "
                     "leaving them unembedded",
-                    len(chunks),
+                    len(attempted_ids),
                 )
                 break
-            last_batch_ids = batch_ids
+            attempted_ids.update(chunk["id"] for chunk in chunks)
 
             async def _embed(chunk: dict):
                 async with semaphore:

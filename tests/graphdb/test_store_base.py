@@ -190,3 +190,26 @@ def test_community_vector_upsert_is_graph_and_level_scoped():
             {"node_id": "community:1", "level": 2, "vector": [0.1, 0.2]}
         ],
     }
+
+
+def test_base_store_graph_scoped_backfill_and_validation_use_graph_name():
+    store = FakeBaseStore()
+
+    store._backfill_descriptions_for_graph("graph-a")
+    query, params = store.calls[-1]
+    assert "MATCH (e:__Entity__ {graph_name: $graph_name})" in query
+    assert "SET e.description = ''" in query
+    assert params == {"graph_name": "graph-a"}
+
+    store.calls.clear()
+    counts = store._validate_graph_build_for_graph("graph-b")
+    assert set(counts) == {
+        "entity_count",
+        "chunk_count",
+        "evidence_link_count",
+        "entity_relationship_count",
+    }
+    assert len(store.calls) == 4
+    for query, params in store.calls:
+        assert "graph_name: $graph_name" in query
+        assert params == {"graph_name": "graph-b"}

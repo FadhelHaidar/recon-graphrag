@@ -365,7 +365,8 @@ class CypherGraphWriter:
                 OPTIONAL MATCH (cl:Claim {graph_name: $graph_name})-[:SOURCED_FROM]->(c)
                 OPTIONAL MATCH (cl)-[:SUBJECT_OF]->(claim_entity:__Entity__)
                 RETURN evidence_entity.id AS evidence_id,
-                       claim_entity.id AS claim_id
+                       claim_entity.id AS claim_id,
+                       cl.object_entity_id AS claim_object_id
                 """,
                 {
                     "graph_name": graph_document.document.graph_name,
@@ -374,7 +375,11 @@ class CypherGraphWriter:
             ):
                 prior_ids.update(
                     entity_id
-                    for entity_id in (row.get("evidence_id"), row.get("claim_id"))
+                    for entity_id in (
+                        row.get("evidence_id"),
+                        row.get("claim_id"),
+                        row.get("claim_object_id"),
+                    )
                     if isinstance(entity_id, str) and entity_id
                 )
         relationship_ids = [
@@ -475,9 +480,10 @@ class CypherGraphWriter:
             if isinstance(row.get("entity_id"), str) and row.get("entity_id")
         )
         required.update(
-            row["entity_id"]
+            entity_id
             for row in state.claims
-            if isinstance(row.get("entity_id"), str) and row.get("entity_id")
+            for entity_id in (row.get("entity_id"), row.get("object_entity_id"))
+            if isinstance(entity_id, str) and entity_id
         )
         for row in state.relationships:
             required.update(
@@ -908,6 +914,11 @@ class CypherGraphWriter:
         chunk_refs += [claim.source.chunk_id for claim in graph_document.claims]
         entity_refs = [link.entity_id for link in graph_document.evidence_links]
         entity_refs += [claim.entity_id for claim in graph_document.claims]
+        entity_refs += [
+            claim.object_entity_id
+            for claim in graph_document.claims
+            if claim.object_entity_id
+        ]
         for relationship in graph_document.relationships:
             entity_refs += [relationship.source_id, relationship.target_id]
 
@@ -992,7 +1003,10 @@ class CypherGraphWriter:
                     MATCH (c:Chunk {graph_name: $graph_name})-[:PART_OF]->(d)
                     MATCH (cl:Claim {graph_name: $graph_name})-[:SOURCED_FROM]->(c)
                     OPTIONAL MATCH (cl)-[:SUBJECT_OF]->(e:__Entity__)
-                    RETURN cl.id AS id, c.id AS chunk_id, e.id AS entity_id
+                    RETURN cl.id AS id,
+                           c.id AS chunk_id,
+                           e.id AS entity_id,
+                           cl.object_entity_id AS object_entity_id
                     """,
                     params,
                 )
@@ -1416,6 +1430,7 @@ class CypherGraphWriter:
                         WHEN row.descriptions_changed THEN NULL
                         ELSE e.description_input_fingerprint
                     END
+                RETURN count(*) AS written
                 """,
                 {"entities": group_rows},
             )
@@ -1555,7 +1570,8 @@ class CypherGraphWriter:
             """
             UNWIND $claims AS row
             MERGE (c:Claim {id: row.id, graph_name: row.graph_name})
-            SET c.claim_type = row.claim_type,
+            SET c.uid = row.uid,
+                c.claim_type = row.claim_type,
                 c.description = row.description,
                 c.status = row.status,
                 c.start_date = row.start_date,
@@ -1748,9 +1764,11 @@ class CypherGraphWriter:
                 {"graph_name": graph_name, "chunk_ids": removed_chunk_ids},
             )
 
+        # Only delete relationships dropped by this replacement whose surviving
+        # chunk list became empty; keep freshly submitted chunkless relationships.
         empty_relationship_ids = [
             row["id"]
-            for row in list(relationship_rows) + list(rebuild_relationships)
+            for row in rebuild_relationships
             if not row["source_chunk_ids"]
         ]
         if empty_relationship_ids:
@@ -1806,6 +1824,11 @@ class CypherGraphWriter:
                 + [row["id"] for row in rebuild_entities]
                 + [row["entity_id"] for row in state.evidence if row.get("entity_id")]
                 + [row["entity_id"] for row in state.claims if row.get("entity_id")]
+                + [
+                    row["object_entity_id"]
+                    for row in state.claims
+                    if row.get("object_entity_id")
+                ]
                 + [row["source_id"] for row in state.relationships]
                 + [row["target_id"] for row in state.relationships]
             )
@@ -1820,8 +1843,12 @@ class CypherGraphWriter:
                 UNWIND $entity_ids AS id
                 MATCH (e:__Entity__ {id: id, graph_name: $graph_name})
                 OPTIONAL MATCH (e)-[r]-()
-                WITH e, count(r) AS degree
-                WHERE degree = 0
+                WHERE type(r) <> 'IN_COMMUNITY'
+                WITH e, count(r) AS rel_degree
+                OPTIONAL MATCH (cl:Claim {graph_name: $graph_name})
+                WHERE cl.object_entity_id = e.id
+                WITH e, rel_degree, count(cl) AS claim_degree
+                WHERE rel_degree + claim_degree = 0
                 DETACH DELETE e
                 """,
                 {"graph_name": graph_name, "entity_ids": orphan_candidates},
@@ -1868,6 +1895,7 @@ class CypherGraphWriter:
         return [
             {
                 "id": claim.id,
+                "uid": _build_uid(claim.graph_name, claim.id),
                 "entity_id": claim.entity_id,
                 "chunk_id": claim.source.chunk_id,
                 "claim_type": claim.claim_type,

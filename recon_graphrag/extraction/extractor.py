@@ -169,12 +169,29 @@ class LLMGraphExtractor:
             text_unit_id=text_unit_id,
         )
 
+    async def _invoke_and_parse_extraction(
+        self, prompt: str, stage: str
+    ) -> GraphExtraction:
+        """Invoke the LLM and retry once if the response is not valid JSON."""
+        with token_stage(stage):
+            response = await self.llm.ainvoke(prompt)
+        try:
+            return self.parser.parse(response.content)
+        except json.JSONDecodeError:
+            repair_prompt = (
+                f"{prompt}\n\n"
+                "Your previous response was not valid JSON. Return only a single "
+                'valid JSON object with "nodes" and "relationships" arrays and '
+                "no extra text."
+            )
+            with token_stage(stage):
+                retry_response = await self.llm.ainvoke(repair_prompt)
+            return self.parser.parse(retry_response.content)
+
     async def _single_extract(self, text: str, schema: GraphSchema) -> GraphExtraction:
         """Run a single extraction call."""
         prompt = self.prompt_builder.build_prompt(text=text, schema=schema)
-        with token_stage("construction.extract"):
-            response = await self.llm.ainvoke(prompt)
-        return self.parser.parse(response.content)
+        return await self._invoke_and_parse_extraction(prompt, "construction.extract")
 
     async def _assess(
         self, text: str, schema: GraphSchema, current: GraphExtraction
@@ -194,9 +211,9 @@ class LLMGraphExtractor:
         prompt = self.prompt_builder.build_continuation_prompt(
             text=text, schema=schema, current=current
         )
-        with token_stage("construction.gleaning_continue"):
-            response = await self.llm.ainvoke(prompt)
-        return self.parser.parse(response.content)
+        return await self._invoke_and_parse_extraction(
+            prompt, "construction.gleaning_continue"
+        )
 
     async def extract_all(
         self,

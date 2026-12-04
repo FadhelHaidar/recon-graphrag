@@ -160,15 +160,15 @@ def test_index_manager_create_indexes_adds_uid_constraints():
     manager.create_indexes()
 
     constraint_calls = [call for call in store.calls if "CREATE CONSTRAINT" in call[0]]
-    # Community uid + generation + Document/Chunk/__Entity__ uid constraints.
-    assert len(constraint_calls) == 5
+    # Community uid + generation + Document/Chunk/__Entity__/Claim uid constraints.
+    assert len(constraint_calls) == 6
     queries = [call[0] for call in constraint_calls]
     assert any("c.uid IS UNIQUE" in query for query in queries)
     assert any(
         "CommunityGeneration" in query and "g.graph_name IS UNIQUE" in query
         for query in queries
     )
-    for label in ("Document", "Chunk", "__Entity__"):
+    for label in ("Document", "Chunk", "__Entity__", "Claim"):
         assert any(
             "ASSERT n.uid IS UNIQUE" in query and f"(n:{label})" in query
             for query in queries
@@ -181,7 +181,7 @@ def test_index_manager_preflights_then_backfills_then_constrains():
 
     manager.create_indexes()
 
-    for label in ("Document", "Chunk", "__Entity__"):
+    for label in ("Document", "Chunk", "__Entity__", "Claim"):
         sequence = [
             call[0]
             for call in store.calls
@@ -202,7 +202,7 @@ def test_index_manager_backfills_missing_uid():
     backfills = [
         call for call in store.calls if "RETURN count(n) AS backfilled" in call[0]
     ]
-    assert len(backfills) == 3
+    assert len(backfills) == 4
     for query, _ in backfills:
         assert "SET n.uid = toString(size(n.graph_name))" in query
 
@@ -272,7 +272,7 @@ def test_index_manager_no_duplicates_creates_constraints():
                 if "CREATE CONSTRAINT" in call[0] and "IS UNIQUE" in call[0]
             ]
         )
-        == 5
+        == 6
     )
 
 
@@ -473,3 +473,55 @@ def test_drop_indexes_keeps_the_generation_constraint():
     manager._drop_indexes()
 
     assert not any("DROP CONSTRAINT" in query for query, _ in store.calls)
+
+
+def test_verify_uses_directed_relationship_count():
+    store = FakeGraphStore()
+    manager = IndexManager(cast(GraphStore, store), embedding_dim=42)
+
+    manager.verify()
+
+    rel_queries = [q for q, _ in store.calls if "RETURN type(r) AS type" in q]
+    assert len(rel_queries) == 1
+    assert "MATCH ()-[r]->()" in rel_queries[0]
+    assert "MATCH ()-[r]-()" not in rel_queries[0]
+
+
+@pytest.mark.asyncio
+async def test_memgraph_index_manager_resolve_entities_delegates_to_resolver():
+    class ResolverFakeStore(FakeGraphStore):
+        def execute_query(self, query: str, parameters: dict | None = None):
+            stripped = query.strip()
+            self.calls.append((stripped, parameters or {}))
+            if "MATCH (e:__Entity__)" in stripped and "id(e) AS node_id" in stripped:
+                return [
+                    {
+                        "node_id": 1,
+                        "entity_id": "e1",
+                        "graph_name": "movie-graph",
+                        "resolve_value": "OpenAI",
+                        "labels": ["__Entity__", "Organization"],
+                        "properties": {},
+                    },
+                    {
+                        "node_id": 2,
+                        "entity_id": "e2",
+                        "graph_name": "movie-graph",
+                        "resolve_value": "openai",
+                        "labels": ["__Entity__", "Organization"],
+                        "properties": {},
+                    },
+                ]
+            return []
+
+    store = ResolverFakeStore()
+    manager = IndexManager(cast(GraphStore, store), embedding_dim=42)
+
+    result = await manager.resolve_entities_normalized(
+        graph_name="movie-graph",
+        dry_run=True,
+    )
+
+    assert result["strategy"] == "normalized"
+    assert result["merged_groups"] == 1
+    assert any(params.get("graph_name") == "movie-graph" for _, params in store.calls)

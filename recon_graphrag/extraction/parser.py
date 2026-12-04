@@ -84,6 +84,12 @@ class GraphExtractionParser:
         if fenced:
             return fenced.group(1).strip()
 
+        if not content.startswith(("{", "[")):
+            start = content.find("{")
+            end = content.rfind("}")
+            if start != -1 and end > start:
+                return content[start : end + 1]
+
         return content
 
 
@@ -93,13 +99,11 @@ class AssessmentParser:
     def parse(self, content: str) -> bool:
         """Return True if the LLM indicates entities were missed."""
         normalized = content.strip().lower()
-        # Check the first meaningful token
-        tokens = normalized.split()
-        if tokens and tokens[0] == "yes":
+        if re.match(r"^\W*no\b", normalized):
+            return False
+        if re.match(r"^\W*yes\b", normalized):
             return True
-        if "yes" in normalized[:30]:
-            return True
-        return False
+        return bool(re.search(r"\byes\b", normalized[:30]))
 
 
 class ClaimParser:

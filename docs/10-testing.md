@@ -78,7 +78,7 @@ and E2E tests can incur costs. External-service failures can make results unstab
 | `tests/integration/test_llm_extraction.py` | Yes | No | No | Real LLM entity extraction through `GraphBuilderPipeline` without a graph database. |
 | `tests/integration/neo4j/test_neo4j_entity_resolution_integration.py` | Optional | Optional | Yes | Real Neo4j entity resolution; real LLM/embedder only with the AI flag. |
 | `tests/integration/memgraph/test_memgraph_entity_resolution_integration.py` | Optional | Optional | Yes | The same entity-resolution scenarios against Memgraph. |
-| `tests/integration/neo4j/test_neo4j_community_detection_integration.py` | No | No | Yes | Weighted Leiden community detection through APOC/GDS. |
+| `tests/integration/neo4j/test_neo4j_community_detection_integration.py` | No | No | Yes | Weighted Leiden community detection through GDS. |
 | `tests/integration/memgraph/test_memgraph_community_detection_integration.py` | No | No | Yes | The same weighted Leiden scenario through MAGE. |
 | `tests/integration/neo4j/test_neo4j_community_publication_integration.py` | No | No | Yes | Concurrent Neo4j publication, exact layout consistency, rollback, and missing-constraint failure. |
 | `tests/integration/memgraph/test_memgraph_community_publication_integration.py` | No | No | Yes | The same publication scenarios against Memgraph. |
@@ -115,7 +115,7 @@ Meaning:
 | LLM extraction integration | Yes | No | No | Provider calls |
 | Store persistence smoke | No | No | Yes | Database only |
 | Community detection integration | No | No | Yes | Database only |
-| Community publication integration | No | No | Yes | Database only; requires APOC/GDS or MAGE |
+| Community publication integration | No | No | Yes | Database only; requires GDS or MAGE |
 | Report vector freshness | No | Fake | Yes | Database only; fake vectors, no provider cost |
 | Entity resolution without AI flag | No | No | Yes | Database only |
 | Entity resolution with AI flag | Yes | Yes | Yes | Provider calls and database writes |
@@ -291,7 +291,7 @@ RUN_DATABASE_INTEGRATION_TESTS=1 pytest tests/integration/memgraph/test_memgraph
 RUN_DATABASE_INTEGRATION_TESTS=1 pytest tests/integration/test_community_report_freshness.py -q
 ```
 
-The publication tests require APOC/GDS or MAGE and create the managed indexes in their fixtures. The freshness tests read the existing `community-report-embeddings` index dimension and fail with an explicit prerequisite message when the index is missing. They do not create or delete indexes. They use fake model identities and fake vectors, so they never call a live provider.
+The publication tests require GDS or MAGE and create the managed indexes in their fixtures. The freshness tests read the existing `community-report-embeddings` index dimension and fail with an explicit prerequisite message when the index is missing. They do not create or delete indexes. They use fake model identities and fake vectors, so they never call a live provider.
 
 ### Deterministic workflow (real database, fake AI)
 

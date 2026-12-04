@@ -91,7 +91,7 @@ def test_create_indexes_preflights_then_backfills_then_constrains():
     manager, store = _make_manager(pending_backfill=3)
     manager.create_indexes()
 
-    for label in ("Document", "Chunk", "__Entity__"):
+    for label in ("Document", "Chunk", "__Entity__", "Claim"):
         sequence = [
             c[0]
             for c in store.calls
@@ -110,8 +110,8 @@ def test_create_indexes_creates_three_uid_constraints_and_community():
     uid_calls = [
         q for q, _ in store.calls if "CREATE CONSTRAINT" in q and "uid IS UNIQUE" in q
     ]
-    assert len(uid_calls) == 3
-    for label in ("Document", "Chunk", "__Entity__"):
+    assert len(uid_calls) == 4
+    for label in ("Document", "Chunk", "__Entity__", "Claim"):
         assert any(f"(n:{label})" in c and "IF NOT EXISTS" in c for c in uid_calls)
     community = [
         q
@@ -132,7 +132,7 @@ def test_create_indexes_backfills_missing_uid():
     manager.create_indexes()
 
     backfills = [c for c in store.calls if "RETURN count(n) AS backfilled" in c[0]]
-    assert len(backfills) == 3
+    assert len(backfills) == 4
     for query, _ in backfills:
         assert "SET n.uid = toString(size(n.graph_name))" in query
 
@@ -167,7 +167,7 @@ def test_preflight_no_duplicates_creates_constraints():
                 if "CREATE CONSTRAINT" in q and "uid IS UNIQUE" in q
             ]
         )
-        == 3
+        == 4
     )
 
 

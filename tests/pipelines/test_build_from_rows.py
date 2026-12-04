@@ -243,6 +243,53 @@ async def test_text_columns_merge_llm_extraction_and_anchor(mapping, fake_writer
 
 
 @pytest.mark.asyncio
+async def test_text_columns_skips_self_link_when_llm_uses_opaque_id(mapping, fake_writer):
+    mapping = RowMapping(
+        entities=mapping.entities,
+        relationships=mapping.relationships,
+        text_columns=[TextColumn("notes", anchor_label="Product")],
+        record_id_column=mapping.record_id_column,
+    )
+    llm = MagicMock()
+    llm.ainvoke = AsyncMock(return_value=MagicMock(content='''
+    {
+        "nodes": [
+            {"id": "p1", "label": "Product", "properties": {"name": "Widget"}},
+            {"id": "c1", "label": "Company", "properties": {"name": "Widget"}},
+            {"id": "c2", "label": "Company", "properties": {"name": "ChipCo"}}
+        ],
+        "relationships": []
+    }
+    '''))
+    pipeline = _make_pipeline(llm, fake_writer)
+
+    await pipeline.build_from_rows(
+        [ROWS[0]],
+        mapping,
+        metadata={"source": "orders"},
+        max_gleanings=0,
+        finalize=False,
+    )
+
+    doc = fake_writer.write_graph_document.call_args.args[0]
+    mentions = [r for r in doc.relationships if r.type == "MENTIONS"]
+    # Product p1 ("Widget") is skipped as a self-link, while Company c1 ("Widget")
+    # and Company c2 ("ChipCo") keep their anchor links.
+    assert len(mentions) == 2
+    target_keys = {m.properties["target_canonical_key"] for m in mentions}
+    assert not any(":Product:" in key for key in target_keys)
+
+
+def test_hash_rows_matches_joined_row_text_sha256():
+    from recon_graphrag.extraction.structured import row_text
+
+    expected = hashlib.sha256(
+        "\n\n".join(row_text(row) for row in ROWS).encode("utf-8")
+    ).hexdigest()
+    assert GraphBuilderPipeline._hash_rows(ROWS) == expected
+
+
+@pytest.mark.asyncio
 async def test_custom_extraction_schema_constrains_llm_pass(mapping, fake_writer):
     mapping = RowMapping(
         entities=mapping.entities,

@@ -49,3 +49,29 @@ def test_failed_summary_preserves_existing_description_and_persists_outcomes(sto
 def test_empty_summary_batch_does_not_write(store, kind):
     getattr(store, f"persist_{kind}_summaries")("g", [])
     store.execute_query.assert_not_called()
+
+
+def test_entities_needing_summary_prefers_non_internal_domain_label(store):
+    store.get_entities_needing_summary("g", limit=5)
+    query = store.execute_query.call_args.args[0]
+    assert "last(labels(e))" not in query
+    assert "head([l IN labels(e) WHERE l <> '__Entity__'])" in query
+
+
+def test_persist_entity_summaries_invalidates_legacy_vectors_on_success(store):
+    rows = [
+        {
+            "id": "good",
+            "description": "summary",
+            "descriptions": ["source"],
+            "description_summary_status": "success",
+            "description_input_fingerprint": "fp",
+            "description_summary_updated": 1,
+            "description_summary_error": None,
+        }
+    ]
+    store.persist_entity_summaries("g", rows)
+    query = store.execute_query.call_args.args[0]
+    assert "WHEN row.description IS NULL THEN e.embedding" in query
+    assert "WHEN row.description IS NULL THEN e.embedding_content_fingerprint" in query
+    assert "WHEN row.description IS NULL THEN e.embedding_input_fingerprint" in query

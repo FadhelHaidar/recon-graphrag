@@ -424,3 +424,22 @@ def test_text_chunker_unrepresentable_overlap_still_makes_progress():
     _assert_token_chunks(text, chunks, counter, 3, 2)
     assert [c.metadata["char_start"] for c in chunks] == [0, 1, 2, 3]
     assert [c.text for c in chunks] == ["🚀"] * 4
+
+
+def test_character_chunker_keeps_contiguous_indices_when_whitespace_chunks_skipped():
+    chunker = TextChunker(chunk_size=5, chunk_overlap=0)
+    text = "alpha     omega"
+    chunks = chunker.chunk_text(text, document_id="doc1")
+
+    assert [c.text for c in chunks] == ["alpha", "omega"]
+    assert [c.index for c in chunks] == [0, 1]
+    assert [c.id for c in chunks] == ["doc1:chunk:0", "doc1:chunk:1"]
+
+
+def test_page_window_builder_keeps_contiguous_indices_when_blank_windows_skipped():
+    builder = PageWindowBuilder(window_size=1, window_overlap=0)
+    chunks = builder.build_windows(["Page one", "   ", "Page three"], document_id="doc1")
+
+    assert [c.text for c in chunks] == ["Page one", "Page three"]
+    assert [c.index for c in chunks] == [0, 1]
+    assert [c.id for c in chunks] == ["doc1:pages:1-1", "doc1:pages:3-3"]

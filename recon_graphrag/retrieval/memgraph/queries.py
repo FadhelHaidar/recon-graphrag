@@ -1,8 +1,8 @@
 """Memgraph-specific Cypher query templates used by the Memgraph graph store.
 
 Shared templates live in ``retrieval._queries``; this module binds the Memgraph
-dialect choices (``id`` internal-id, plus a ``score`` tie-break on the
-local/DRIFT queries where vector-search order is not stable).
+dialect choices (a ``score`` tie-break on the local/DRIFT queries where
+vector-search order is not stable).
 """
 
 from recon_graphrag.retrieval._queries import (
@@ -22,7 +22,7 @@ LOCAL_RETRIEVAL_QUERY_RANKED_SOURCES = local_retrieval_query(
 DRIFT_RETRIEVAL_QUERY_RANKED_SOURCES = drift_retrieval_query(
     order_by_score=True, rank_sources=True
 )
-COMMUNITY_RANKED_CONTEXT_QUERY = ranked_context_query(id_func="id")
+COMMUNITY_RANKED_CONTEXT_QUERY = ranked_context_query()
 
 __all__ = [
     "DEFAULT_LOCAL_RETRIEVAL_QUERY",
