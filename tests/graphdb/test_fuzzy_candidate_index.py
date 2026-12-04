@@ -160,6 +160,16 @@ def test_index_falls_back_when_values_stop_being_single_tokens():
     )
 
 
+def test_index_matches_flat_acronym_when_pool_has_no_multiword_entries():
+    pool = [record("n1", "IBM", domain="Organization")]
+    anchor = record("anchor", "International Business Machines", domain="Organization")
+    index = _FuzzyCandidateIndex(pool)
+    assert not index._by_acronym
+    assert index.candidates(anchor, 10, set(), _acronym) == _scan_candidates(
+        anchor, pool, 10, set(), _acronym
+    )
+
+
 def test_fuzzy_groups_are_identical_to_the_full_scan_reference(monkeypatch):
     """Merging, review groups, and dropped pairs must not change with the index."""
     pool = edge_case_pool()

@@ -354,39 +354,41 @@ class GraphBuilderPipeline:
                     if batch_scope.id
                     else str(uuid4())
                 )
-                with run_scope(run_id=doc_run_id):
-                    if "text" in envelope:
-                        result = await self._ingest_text(
-                            text=envelope["text"],
-                            metadata=metadata,
-                            schema=schema,
-                            extraction_concurrency=extraction_concurrency,
-                            max_gleanings=max_gleanings,
-                            extract_claims=extract_claims,
-                            chunk_size=chunk_size,
-                            chunk_overlap=chunk_overlap,
-                            chunk_unit=chunk_unit,
-                            token_counter=token_counter,
-                            token_encoding=token_encoding,
-                            finalize=False,
-                            batch_abort=batch_abort,
-                        )
-                    else:
-                        result = await self._build_from_pages_envelope(
-                            pages=envelope["pages"],
-                            metadata=metadata,
-                            schema=schema,
-                            extraction_concurrency=extraction_concurrency,
-                            max_gleanings=max_gleanings,
-                            extract_claims=extract_claims,
-                            window_size=window_size,
-                            window_overlap=window_overlap,
-                            finalize=False,
-                            batch_abort=batch_abort,
-                        )
-                    doc_usage = usage_snapshot(self.llm)
-                if isinstance(self.llm, UsageTrackingLLM):
-                    self.llm._ledger.forget(doc_run_id)
+                try:
+                    with run_scope(run_id=doc_run_id):
+                        if "text" in envelope:
+                            result = await self._ingest_text(
+                                text=envelope["text"],
+                                metadata=metadata,
+                                schema=schema,
+                                extraction_concurrency=extraction_concurrency,
+                                max_gleanings=max_gleanings,
+                                extract_claims=extract_claims,
+                                chunk_size=chunk_size,
+                                chunk_overlap=chunk_overlap,
+                                chunk_unit=chunk_unit,
+                                token_counter=token_counter,
+                                token_encoding=token_encoding,
+                                finalize=False,
+                                batch_abort=batch_abort,
+                            )
+                        else:
+                            result = await self._build_from_pages_envelope(
+                                pages=envelope["pages"],
+                                metadata=metadata,
+                                schema=schema,
+                                extraction_concurrency=extraction_concurrency,
+                                max_gleanings=max_gleanings,
+                                extract_claims=extract_claims,
+                                window_size=window_size,
+                                window_overlap=window_overlap,
+                                finalize=False,
+                                batch_abort=batch_abort,
+                            )
+                        doc_usage = usage_snapshot(self.llm)
+                finally:
+                    if isinstance(self.llm, UsageTrackingLLM):
+                        self.llm._ledger.forget(doc_run_id)
                 if doc_usage is not None:
                     result["token_usage"] = {
                         "totals": doc_usage["totals"],
