@@ -18,6 +18,13 @@
   label or `graph_name` filters are applied and trim to `top_k` after the
   filter, matching Memgraph behavior; result shape is unchanged.
 
+## [0.14.8](https://github.com/FadhelHaidar/recon-graphrag/compare/v0.14.7...v0.14.8) (2026-12-04)
+
+
+### Bug Fixes
+
+* harden graph building, community detection, entity resolution, and retrieval ([75305cc](https://github.com/FadhelHaidar/recon-graphrag/commit/75305ccd6fa8efe0da78a59c834fa07bd69e42d3))
+
 ## [0.14.7](https://github.com/FadhelHaidar/recon-graphrag/compare/v0.14.6...v0.14.7) (2026-11-21)
 
 
