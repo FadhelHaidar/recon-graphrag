@@ -973,20 +973,19 @@ class CypherGraphWriter:
         document = graph_document.document
         params = {"graph_name": document.graph_name, "document_id": document.id}
 
-        chunk_ids = [
-            row["id"]
-            for row in self.graph_store.execute_query(
-                """
-                MATCH (d:Document {id: $document_id, graph_name: $graph_name})
-                MATCH (c:Chunk {graph_name: $graph_name})-[:PART_OF]->(d)
-                RETURN c.id AS id
-                """,
-                params,
-            )
-        ]
-        # Evidence and claims attach to prior chunks; skip both reads for new documents.
-        evidence = (
-            list(
+        state = _DocumentState(
+            chunk_ids=[
+                row["id"]
+                for row in self.graph_store.execute_query(
+                    """
+                    MATCH (d:Document {id: $document_id, graph_name: $graph_name})
+                    MATCH (c:Chunk {graph_name: $graph_name})-[:PART_OF]->(d)
+                    RETURN c.id AS id
+                    """,
+                    params,
+                )
+            ],
+            evidence=list(
                 self.graph_store.execute_query(
                     """
                     MATCH (d:Document {id: $document_id, graph_name: $graph_name})
@@ -996,12 +995,8 @@ class CypherGraphWriter:
                     """,
                     params,
                 )
-            )
-            if chunk_ids
-            else []
-        )
-        claims = (
-            list(
+            ),
+            claims=list(
                 self.graph_store.execute_query(
                     """
                     MATCH (d:Document {id: $document_id, graph_name: $graph_name})
@@ -1015,14 +1010,7 @@ class CypherGraphWriter:
                     """,
                     params,
                 )
-            )
-            if chunk_ids
-            else []
-        )
-        state = _DocumentState(
-            chunk_ids=chunk_ids,
-            evidence=evidence,
-            claims=claims,
+            ),
         )
 
         # Both predicate inputs empty means the read can only return nothing.
@@ -1859,8 +1847,8 @@ class CypherGraphWriter:
                 WITH e, count(r) AS rel_degree
                 OPTIONAL MATCH (cl:Claim {graph_name: $graph_name})
                 WHERE cl.object_entity_id = e.id
-                WITH e, rel_degree + count(cl) AS degree
-                WHERE degree = 0
+                WITH e, rel_degree, count(cl) AS claim_degree
+                WHERE rel_degree + claim_degree = 0
                 DETACH DELETE e
                 """,
                 {"graph_name": graph_name, "entity_ids": orphan_candidates},

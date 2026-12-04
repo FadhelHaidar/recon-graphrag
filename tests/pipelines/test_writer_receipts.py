@@ -227,12 +227,13 @@ def test_claim_with_missing_object_entity_fails_before_any_write() -> None:
     assert write_queries(store) == []
 
 
-def test_new_document_skips_redundant_prior_evidence_and_claim_reads() -> None:
+def test_new_document_still_reads_prior_evidence_and_claims() -> None:
+    """Keep unconditional prior evidence/claim reads for autocommit concurrency safety."""
     store = StatefulFakeGraphStore()
     make_writer(store).write_graph_document(make_graph_document())
 
-    assert not any("RETURN c.id AS chunk_id, e.id AS entity_id" in q for q in store.queries)
-    assert not any("RETURN cl.id AS id" in q for q in store.queries)
+    assert any("RETURN c.id AS chunk_id, e.id AS entity_id" in q for q in store.queries)
+    assert any("RETURN cl.id AS id" in q for q in store.queries)
 
 
 def test_custom_chunkless_relationship_survives_reconcile() -> None:
@@ -301,3 +302,6 @@ def test_write_claims_sets_uid_and_orphan_cleanup_protects_claim_objects() -> No
     orphan_query = next(q for q in store.queries if "DETACH DELETE e" in q)
     assert "WHERE type(r) <> 'IN_COMMUNITY'" in orphan_query
     assert "cl.object_entity_id = e.id" in orphan_query
+    # Neo4j 5 rejects implicit grouping expressions such as `rel_degree + count(cl)`.
+    assert "WITH e, rel_degree, count(cl) AS claim_degree" in orphan_query
+    assert "rel_degree + count(cl)" not in orphan_query
