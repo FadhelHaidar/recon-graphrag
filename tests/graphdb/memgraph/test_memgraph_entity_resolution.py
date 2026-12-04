@@ -545,6 +545,7 @@ def test_memgraph_rewire_protects_structural_edges_and_preserves_domain_edge_ide
         assert "new_r.id = coalesce(existing_id, rel_props.id)" in query
         assert "new_r.created = coalesce(existing_created, rel_props.created)" in query
         assert "new_r.canonical_key = coalesce(existing_canonical_key, rel_props.canonical_key)" in query
+        assert "trim(toString(item)) = ''" in query
 
 
 def test_memgraph_merge_preserves_scalar_bookkeeping_and_clears_embedding_fingerprints():

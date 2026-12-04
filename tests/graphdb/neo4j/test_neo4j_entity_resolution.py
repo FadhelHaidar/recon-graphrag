@@ -1091,6 +1091,7 @@ async def test_neo4j_merge_excludes_structural_edges_clears_fingerprints_and_rem
     )
     assert "WHERE NOT type(r) IN $structural_rel_types" in post_query
     assert post_params["structural_rel_types"] == ["FROM_CHUNK", "SUBJECT_OF", "IN_COMMUNITY"]
+    assert "trim(toString(d)) <> ''" in post_query
 
     summary_query, summary_params = next(
         call for call in store.calls if "SET n.descriptions = $descriptions" in call[0]

@@ -251,10 +251,11 @@ class _Neo4jEntityResolver(BaseEntityResolver):
                         r.strength_sources = apoc.convert.toList(r.strength_sources)
                     WITH DISTINCT r,
                          apoc.coll.toSet(apoc.convert.toList(r.source_chunk_ids)) AS chunks,
-                         apoc.coll.toSet(CASE
+                         [d IN apoc.coll.toSet(CASE
                            WHEN r.descriptions IS NOT NULL
                            THEN apoc.convert.toList(r.descriptions)
-                           ELSE apoc.convert.toList(r.description) END) AS descriptions
+                           ELSE apoc.convert.toList(r.description) END)
+                           WHERE d IS NOT NULL AND trim(toString(d)) <> ''] AS descriptions
                     SET r.source_chunk_ids = chunks,
                         r.observation_count = size(chunks),
                         r.weight = toFloat(size(chunks)),

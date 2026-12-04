@@ -461,7 +461,10 @@ class _MemgraphEntityResolver(BaseEntityResolver):
                            coalesce(rel_props.descriptions,
                              CASE WHEN rel_props.description IS NULL THEN []
                                   ELSE [rel_props.description] END) |
-                           CASE WHEN item IN acc THEN acc ELSE acc + [item] END
+                           CASE
+                             WHEN item IS NULL OR trim(toString(item)) = '' OR item IN acc THEN acc
+                             ELSE acc + [item]
+                           END
                          ) AS merged_descriptions
                     SET new_r.description_sources = reduce(
                           acc = [], item IN existing_description_sources + coalesce(rel_props.description_sources, []) |
@@ -538,7 +541,10 @@ class _MemgraphEntityResolver(BaseEntityResolver):
                            coalesce(rel_props.descriptions,
                              CASE WHEN rel_props.description IS NULL THEN []
                                   ELSE [rel_props.description] END) |
-                           CASE WHEN item IN acc THEN acc ELSE acc + [item] END
+                           CASE
+                             WHEN item IS NULL OR trim(toString(item)) = '' OR item IN acc THEN acc
+                             ELSE acc + [item]
+                           END
                          ) AS merged_descriptions
                     SET new_r.description_sources = reduce(
                           acc = [], item IN existing_description_sources + coalesce(rel_props.description_sources, []) |
