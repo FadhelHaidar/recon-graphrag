@@ -170,16 +170,17 @@ The workflow does not publish to PyPI.
 ## Pull request process
 
 1. Open your pull request against the `main` branch.
-2. Fill in the PR description with:
+2. If you squash-merge the PR, start the PR title with a Conventional Commit prefix such as `fix:` or `feat:`. Otherwise, add a `BEGIN_COMMIT_OVERRIDE` block to the PR description for Release Please.
+3. Fill in the PR description with:
    - What changed and why.
    - Any breaking changes.
    - How you verified the change.
-3. Ensure the mandatory test suite passes:
+4. Ensure the mandatory test suite passes:
    ```bash
    pytest -m "not integration"
    ```
-4. Respond to review feedback promptly and respectfully.
-5. Do not bump the version in `pyproject.toml` or `recon_graphrag/__init__.py` — versioning is handled automatically by Release Please.
+5. Respond to review feedback promptly and respectfully.
+6. Do not bump the version in `pyproject.toml` or `recon_graphrag/__init__.py` — versioning is handled automatically by Release Please.
 
 ## Interface conventions: ABC vs Protocol
 
