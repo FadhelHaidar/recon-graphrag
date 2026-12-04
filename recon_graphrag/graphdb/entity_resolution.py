@@ -179,7 +179,7 @@ class _FuzzyCandidateIndex:
                 self.inspections += len(records)
                 found.extend(records)
 
-        if self._by_acronym:
+        if self._by_acronym or self._by_flat:
             seen_positions = {pos for pos, _ in found}
             acronym = _multiword_acronym(entity.resolve_value)
             if acronym and len(acronym) >= 2:

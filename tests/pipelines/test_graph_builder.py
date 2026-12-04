@@ -718,6 +718,52 @@ async def test_build_from_documents_isolates_token_usage_under_concurrency(
 
 
 @pytest.mark.asyncio
+async def test_build_from_documents_forgets_custom_ledger_doc_scope_on_failure(
+    movie_schema, fake_embedder, fake_writer
+):
+    from recon_graphrag.llm.base import LLMResponse, LLMUsage
+    from recon_graphrag.observability.usage import TokenUsageLedger, UsageTrackingLLM
+
+    class FailingSecondChunkLLM:
+        model_name = "test-model"
+
+        def invoke(self, prompt, **kwargs):
+            return LLMResponse(content='{"nodes": [], "relationships": []}')
+
+        async def ainvoke(self, prompt, **kwargs):
+            if "FAIL_CHUNK" in prompt:
+                raise RuntimeError("boom")
+            return LLMResponse(
+                content='{"nodes": [], "relationships": []}',
+                usage=LLMUsage(request_tokens=20, response_tokens=5),
+            )
+
+    ledger = TokenUsageLedger()
+    pipeline = GraphBuilderPipeline(
+        graph_store=FakeGraphStore(),
+        llm=UsageTrackingLLM(FailingSecondChunkLLM(), ledger=ledger),
+        embedder=fake_embedder,
+        graph_writer=fake_writer,
+        perform_entity_resolution=False,
+        embed_entities=False,
+        summarize_descriptions=False,
+    )
+
+    with pytest.raises(RuntimeError):
+        await pipeline.build_from_documents(
+            [{"text": "PASS_CHUNK\n\nFAIL_CHUNK", "metadata": {"source": "doc"}}],
+            schema=movie_schema,
+            extraction_concurrency=1,
+            chunk_size=12,
+            chunk_overlap=0,
+            chunk_unit="characters",
+            max_gleanings=0,
+        )
+
+    assert ledger.rollup()["runs"] == 0
+
+
+@pytest.mark.asyncio
 async def test_build_from_documents_envelope_validation(
     movie_schema, fake_llm, fake_embedder, fake_writer
 ):
