@@ -163,7 +163,7 @@ A maintainer must merge the release PR; CI does not enable auto-merge.
 
 Merge the release PR manually so its push to `main` can trigger release publication.
 GitHub suppresses workflow runs for events created with `GITHUB_TOKEN`.
-The release job runs only on pushes to `main`; `workflow_dispatch` does not run that job.
+The release job runs on pushes to `main` and on `workflow_dispatch` runs from `main`.
 When Release Please creates a release, CI attaches the wheel and sdist.
 The workflow does not publish to PyPI.
 
