@@ -14,7 +14,7 @@ The SDK has three main functions:
 
 ## Setup and tooling
 
-Use Python 3.11 or later. CI uses Python 3.11.
+Use Python 3.11 or later. CI tests Python 3.11 and 3.12.
 CI runs `uv run pytest -m "not integration"` and `uv build`.
 Neither `pyproject.toml` nor `.github/workflows/ci.yml` defines a lint or type-check command.
 
