@@ -70,7 +70,6 @@ class GraphSchema:
 
     def __post_init__(self) -> None:
         self._inject_default_properties()
-        object.__setattr__(self, "_validated", True)
         self.validate()
 
     def _inject_default_properties(self) -> None:
@@ -163,6 +162,24 @@ __all__ = [
 ]
 
 
+def _build_property_types(specs: list) -> list[PropertyType]:
+    """Convert property specs (names or dicts) into PropertyType entries."""
+    props = []
+    for prop in specs:
+        if isinstance(prop, str):
+            props.append(PropertyType(name=prop, type="STRING"))
+        elif isinstance(prop, dict):
+            props.append(
+                PropertyType(
+                    name=prop["name"],
+                    type=prop.get("type", "STRING"),
+                    description=prop.get("description", ""),
+                    required=prop.get("required", False),
+                )
+            )
+    return props
+
+
 def build_schema(
     node_types: list[dict],
     relationship_types: list[dict],
@@ -195,60 +212,30 @@ def build_schema(
     """
     nodes = []
     for nt in node_types:
-        props = []
-        for prop in nt.get("properties", []):
-            if isinstance(prop, str):
-                props.append(PropertyType(name=prop, type="STRING"))
-            elif isinstance(prop, dict):
-                props.append(
-                    PropertyType(
-                        name=prop["name"],
-                        type=prop.get("type", "STRING"),
-                        description=prop.get("description", ""),
-                        required=prop.get("required", False),
-                    )
-                )
-
         nodes.append(
             NodeType(
                 label=nt["label"],
                 description=nt.get("description", ""),
-                properties=props,
+                properties=_build_property_types(nt.get("properties", [])),
                 identity_property=nt.get("identity_property", "name"),
             )
         )
 
     rels = []
     for rt in relationship_types:
-        props = []
-        for prop in rt.get("properties", []):
-            if isinstance(prop, str):
-                props.append(PropertyType(name=prop, type="STRING"))
-            elif isinstance(prop, dict):
-                props.append(
-                    PropertyType(
-                        name=prop["name"],
-                        type=prop.get("type", "STRING"),
-                        description=prop.get("description", ""),
-                        required=prop.get("required", False),
-                    )
-                )
-
         rels.append(
             RelationshipType(
                 label=rt["label"],
                 description=rt.get("description", ""),
-                properties=props,
+                properties=_build_property_types(rt.get("properties", [])),
             )
         )
 
-    schema = GraphSchema(
+    return GraphSchema(
         node_types=nodes,
         relationship_types=rels,
         patterns=patterns,
     )
-    schema.validate()
-    return schema
 
 
 def schema_to_dict(schema: GraphSchema) -> dict:

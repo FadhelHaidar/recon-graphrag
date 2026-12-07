@@ -224,7 +224,7 @@ class DescriptionSummarizer:
                     response = await self.llm.ainvoke(prompt)
             invalid_reason = "empty output"
             try:
-                summary = self._parse_summary(response.content)
+                summary = self.parser.parse(response.content)
                 reason = getattr(response, "finish_reason", None)
                 if isinstance(reason, str) and reason not in {"stop", "end_turn"}:
                     invalid_reason = "incomplete output"
@@ -274,9 +274,6 @@ class DescriptionSummarizer:
             target=str(rel.get("target_id") or ""),
             rel_type=str(rel.get("type") or "RELATED_TO"),
         )
-
-    def _parse_summary(self, content: str) -> str:
-        return self.parser.parse(content)
 
     def _entity_fingerprint(self, entity: dict) -> str:
         return self._hash_payload({"inputs": entity_summary_fingerprint(entity), **self._batching_policy()})

@@ -14,10 +14,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Iterable
+from typing import Iterable, get_args
 
-from recon_graphrag.extraction.parser import GraphExtractionParser
-from recon_graphrag.extraction.schema import GraphSchema, build_schema, schema_to_dict
+from recon_graphrag.extraction.parser import _extract_json
+from recon_graphrag.extraction.schema import (
+    GraphSchema,
+    PropertyDataType,
+    build_schema,
+    schema_to_dict,
+)
 from recon_graphrag.llm.base import BaseLLM
 from recon_graphrag.observability import token_stage
 from recon_graphrag.utils.tokens import TiktokenTokenCounter, TokenCounter
@@ -25,15 +30,7 @@ from recon_graphrag.utils.tokens import TiktokenTokenCounter, TokenCounter
 
 logger = logging.getLogger(__name__)
 
-_ALLOWED_PROPERTY_TYPES = {
-    "STRING",
-    "INTEGER",
-    "FLOAT",
-    "BOOLEAN",
-    "DATE",
-    "DATETIME",
-    "LIST",
-}
+_ALLOWED_PROPERTY_TYPES = set(get_args(PropertyDataType))
 
 _RETRY_SUFFIX = (
     "\n\nYour previous response was not valid JSON. "
@@ -251,7 +248,7 @@ async def _ainvoke_and_parse(llm: BaseLLM, prompt: str) -> GraphSchema:
 
 
 def _parse_schema(content: str) -> GraphSchema:
-    payload = GraphExtractionParser()._extract_json(content)
+    payload = _extract_json(content)
     data = json.loads(payload)
     if not isinstance(data, dict):
         raise json.JSONDecodeError("expected a JSON object", payload, 0)

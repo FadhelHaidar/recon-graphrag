@@ -20,9 +20,26 @@ class _ExtractionValidationError(ValueError):
         super().__init__(f"{self.path}: {self.reason}")
 
 
+def _extract_json(content: str) -> str:
+    """Return the JSON payload from fenced or prose-wrapped provider output."""
+    content = content.strip()
+
+    fenced = re.search(r"```(?:json)?\s*(.*?)```", content, re.DOTALL)
+    if fenced:
+        return fenced.group(1).strip()
+
+    if not content.startswith(("{", "[")):
+        start = content.find("{")
+        end = content.rfind("}")
+        if start != -1 and end > start:
+            return content[start : end + 1]
+
+    return content
+
+
 class GraphExtractionParser:
     def parse(self, content: str) -> GraphExtraction:
-        payload = self._extract_json(content)
+        payload = _extract_json(content)
         data = json.loads(payload)
         nodes_data, relationships_data = self._parse_envelope(data)
 
@@ -77,21 +94,6 @@ class GraphExtractionParser:
             raise _ExtractionValidationError(path, "expected an object")
         return dict(properties)
 
-    def _extract_json(self, content: str) -> str:
-        content = content.strip()
-
-        fenced = re.search(r"```(?:json)?\s*(.*?)```", content, re.DOTALL)
-        if fenced:
-            return fenced.group(1).strip()
-
-        if not content.startswith(("{", "[")):
-            start = content.find("{")
-            end = content.rfind("}")
-            if start != -1 and end > start:
-                return content[start : end + 1]
-
-        return content
-
 
 class AssessmentParser:
     """Parse a binary yes/no assessment response from the LLM."""
@@ -113,9 +115,6 @@ class ClaimParser:
     reference nodes present in the provided entity set.
     """
 
-    def __init__(self) -> None:
-        self._json_parser = GraphExtractionParser()
-
     def parse(
         self,
         content: str,
@@ -133,7 +132,7 @@ class ClaimParser:
         Returns:
             List of validated ExtractedClaim instances.
         """
-        payload = self._json_parser._extract_json(content)
+        payload = _extract_json(content)
         data = json.loads(payload)
 
         if not isinstance(data, (list, dict)):
