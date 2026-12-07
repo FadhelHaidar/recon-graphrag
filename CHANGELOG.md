@@ -18,6 +18,13 @@
   label or `graph_name` filters are applied and trim to `top_k` after the
   filter, matching Memgraph behavior; result shape is unchanged.
 
+## [0.14.9](https://github.com/FadhelHaidar/recon-graphrag/compare/v0.14.8...v0.14.9) (2026-12-07)
+
+
+### Code Refactoring
+
+* decompose oversized modules and share backend logic ([#137](https://github.com/FadhelHaidar/recon-graphrag/issues/137)) ([3e9a48a](https://github.com/FadhelHaidar/recon-graphrag/commit/3e9a48acccbbc71687f2d3f490c1ece09b2c0d4a))
+
 ## [0.14.8](https://github.com/FadhelHaidar/recon-graphrag/compare/v0.14.7...v0.14.8) (2026-12-04)
 
 
