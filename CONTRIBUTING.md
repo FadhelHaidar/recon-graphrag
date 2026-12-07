@@ -117,7 +117,8 @@ Use [Conventional Commits](https://www.conventionalcommits.org/) so that automat
 | --------- | --------- | --------- |
 | `feat:` | Yes — minor bump | New features |
 | `fix:` | Yes — patch bump | Bug fixes |
-| `docs:` | No | Documentation changes |
+| `perf:` | Yes — patch bump | Performance improvements |
+| `docs:` | Yes — patch bump | Documentation changes |
 | `chore:` | No | Routine maintenance |
 | `refactor:` | No | Code refactoring |
 | `test:` | No | Test changes |
