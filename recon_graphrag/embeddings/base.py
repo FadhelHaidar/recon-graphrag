@@ -9,6 +9,8 @@ import math
 from collections.abc import Awaitable, Callable
 from typing import Any, Optional, Protocol, cast, runtime_checkable
 
+_DEFAULT_CONCURRENCY = 10
+
 
 @runtime_checkable
 class BaseEmbedder(Protocol):

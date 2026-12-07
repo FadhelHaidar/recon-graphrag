@@ -19,11 +19,13 @@ from recon_graphrag.embeddings.base import (
 )
 from recon_graphrag.providers._compat import (
     OpenAICompatibleProviderError,
+    _ollama_clients,
+    _openai_clients,
     _response_error,
     _safe_response_summary,
+    _with_azure_deployment,
+    _with_openrouter_default,
 )
-
-_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
 
 def create_embedder(
@@ -80,19 +82,8 @@ class OpenAIEmbeddings:
     """OpenAI-compatible embeddings adapter."""
 
     def __init__(self, model: str = "text-embedding-ada-002", azure: bool = False, **kwargs: Any):
-        try:
-            import openai
-        except ImportError as exc:
-            raise ImportError(
-                "Could not import openai Python client. "
-                "Install it with `pip install openai`."
-            ) from exc
-
         self.model = model
-        client_cls = openai.AzureOpenAI if azure else openai.OpenAI
-        async_client_cls = openai.AsyncAzureOpenAI if azure else openai.AsyncOpenAI
-        self.client = client_cls(**kwargs)
-        self.async_client = async_client_cls(**kwargs)
+        _, self.client, self.async_client = _openai_clients(azure, kwargs)
 
     def embed_query(self, text: str, **kwargs: Any) -> list[float]:
         response = self.client.embeddings.create(input=text, model=self.model, **kwargs)
@@ -111,17 +102,8 @@ class OllamaEmbeddings:
     """Ollama embeddings adapter."""
 
     def __init__(self, model: str, **kwargs: Any):
-        try:
-            import ollama
-        except ImportError as exc:
-            raise ImportError(
-                "Could not import ollama Python client. "
-                "Install it with `pip install ollama`."
-            ) from exc
-
         self.model = model
-        self.client = ollama.Client(**kwargs)
-        self.async_client = ollama.AsyncClient(**kwargs)
+        self.client, self.async_client = _ollama_clients(kwargs)
 
     def embed_query(self, text: str, **kwargs: Any) -> list[float]:
         response = self.client.embed(model=self.model, input=text, **kwargs)
@@ -177,15 +159,11 @@ class SentenceTransformerEmbeddings:
 
 
 def _create_azure_openai_embedder(**kwargs: Any) -> BaseEmbedder:
-    deployment_name = kwargs.get("azure_deployment") or kwargs.get("model")
-    if deployment_name:
-        kwargs.setdefault("azure_deployment", deployment_name)
-    return OpenAIEmbeddings(azure=True, **kwargs)
+    return OpenAIEmbeddings(azure=True, **_with_azure_deployment(kwargs, "model"))
 
 
 def _create_openrouter_embedder(**kwargs: Any) -> BaseEmbedder:
-    kwargs.setdefault("base_url", _OPENROUTER_BASE_URL)
-    return OpenAIEmbeddings(**kwargs)
+    return OpenAIEmbeddings(**_with_openrouter_default(kwargs))
 
 
 def _ollama_embedding(response: Any) -> list[float]:

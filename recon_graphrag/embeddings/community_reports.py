@@ -191,22 +191,14 @@ class CommunityReportEmbedder:
 
             if not batch:
                 if reports:
-                    logger.warning(
-                        "stopping: %s community reports could not be embedded "
-                        "(no progress); leaving them unembedded",
-                        len(reports),
-                    )
+                    self._warn_no_progress(len(reports))
                 break
 
             # The store sees every attempted key before LIMIT. The client
             # filter above also protects stores that ignore exclusions.
             batch_key_set = frozenset(batch_keys)
             if batch_key_set == last_batch_keys:
-                logger.warning(
-                    "stopping: %s community reports could not be embedded "
-                    "(no progress); leaving them unembedded",
-                    len(batch),
-                )
+                self._warn_no_progress(len(batch))
                 break
             last_batch_keys = batch_key_set
             attempted.update(batch_keys)
@@ -257,6 +249,14 @@ class CommunityReportEmbedder:
             "stale vectors and model changes are not detected"
         )
         self._unguarded_warning_logged = True
+
+    def _warn_no_progress(self, count: int) -> None:
+        """Report rows a pass could not advance, then stop."""
+        logger.warning(
+            "stopping: %s community reports could not be embedded "
+            "(no progress); leaving them unembedded",
+            count,
+        )
 
     def _select_reports(
         self,

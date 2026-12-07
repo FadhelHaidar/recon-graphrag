@@ -11,7 +11,7 @@ import logging
 
 from tqdm.asyncio import tqdm_asyncio
 
-from recon_graphrag.embeddings.base import BaseEmbedder
+from recon_graphrag.embeddings.base import _DEFAULT_CONCURRENCY, BaseEmbedder
 from recon_graphrag.entity_text import (
     embedder_fingerprint,
     entity_embedding_text,
@@ -21,8 +21,6 @@ from recon_graphrag.entity_text import (
 from recon_graphrag.graphdb.base import GraphStore
 
 logger = logging.getLogger(__name__)
-
-_DEFAULT_CONCURRENCY = 10
 
 
 class EntityEmbedder:
