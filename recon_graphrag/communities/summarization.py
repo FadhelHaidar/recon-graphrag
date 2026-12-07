@@ -206,30 +206,15 @@ class CommunitySummarizer:
 
             invocation_generation: str | None | object = _GENERATION_UNGUARDED
             if self._generation_binding == "auto":
-                if not supports_guards:
-                    self._log_unguarded_once()
-                elif generation_read_error is not None:
+                valid_gen, invocation_generation = self._resolve_auto_generation(
+                    level,
+                    supports_guards,
+                    observed_generations,
+                    generation_read_error,
+                )
+                if not valid_gen:
                     _mark_generation_changed()
-                    logger.error(
-                        "cannot capture a community generation for level %s: "
-                        "%s; no report is written",
-                        level,
-                        generation_read_error,
-                    )
                     return [], BuildStats(level=level)
-                elif not observed_generations or len(observed_generations) != 1:
-                    _mark_generation_changed()
-                    logger.error(
-                        "cannot capture one community generation for level %s "
-                        "(observed %r); no report is written",
-                        level,
-                        observed_generations,
-                    )
-                    return [], BuildStats(level=level)
-                else:
-                    # Auto capture belongs to this invocation only. A reused
-                    # summarizer must observe the next hierarchy replacement.
-                    invocation_generation = observed_generations[0]
             elif self._generation_binding == "bound":
                 invocation_generation = self._bound_generation
                 if not supports_guards:
@@ -242,23 +227,6 @@ class CommunitySummarizer:
             start = time.monotonic()
             stats = BuildStats(level=level)
             outcomes: list[dict | None] = [None] * len(communities)
-
-            def _record_error(cid: str, error: Exception, message: str) -> None:
-                name = type(error).__name__
-                # Custom class names and exception messages may contain secrets.
-                known_types = {
-                    "Exception", "RuntimeError", "ValueError", "TypeError", "KeyError",
-                    "TimeoutError", "ConnectionError", "JSONDecodeError",
-                    "ReportValidationError",
-                }
-                stats.errors.append({
-                    "community_id": cid,
-                    "error_type": (
-                        name if self.include_error_details or name in known_types
-                        else "Exception"
-                    ),
-                    "message": str(error) if self.include_error_details else message,
-                })
 
             async def _process_one(comm: dict) -> dict | None:
                 cid = comm["id"]
@@ -310,26 +278,14 @@ class CommunitySummarizer:
                             input_fingerprint=input_fingerprint,
                         )
                     report_text = report_to_text(report)
-                    if guarded:
-                        accepted = await asyncio.to_thread(
-                            cast(
-                                Any, self.graph_store
-                            )._store_community_report_guarded,
-                            report,
-                            self.graph_name,
-                            expected_generation=invocation_generation,
-                        )
-                    else:
-                        await asyncio.to_thread(
-                            self.graph_store.store_community_report,
-                            report,
-                            self.graph_name,
-                        )
-                        accepted = True
+                    accepted = await self._persist_report(
+                        report, guarded, invocation_generation
+                    )
                     if not accepted:
                         _mark_generation_changed()
                         stats.failed += 1
-                        _record_error(
+                        self._record_build_error(
+                            stats,
                             cid,
                             RuntimeError("stale generation"),
                             "Community report storage rejected: the community "
@@ -345,35 +301,19 @@ class CommunitySummarizer:
                     }
                 except Exception as e:
                     stats.failed += 1
-                    _record_error(cid, e, "Community report generation or storage failed.")
-                    with contextlib.suppress(Exception):
-                        if guarded:
-                            marked = await asyncio.to_thread(
-                                cast(
-                                    Any, self.graph_store
-                                )._mark_community_report_failed_guarded,
-                                self.graph_name,
-                                cid,
-                                level,
-                                str(e),
-                                expected_generation=invocation_generation,
-                            )
-                            if not marked:
-                                _mark_generation_changed()
-                        else:
-                            await asyncio.to_thread(
-                                self.graph_store.mark_community_report_failed,
-                                self.graph_name,
-                                cid,
-                                level,
-                                str(e),
-                            )
+                    self._record_build_error(
+                        stats, cid, e, "Community report generation or storage failed."
+                    )
+                    still_valid = await self._mark_report_failed_safe(
+                        cid, level, e, guarded, invocation_generation
+                    )
+                    if not still_valid:
+                        _mark_generation_changed()
                     logger.warning("error reporting community %s: %s", cid, e)
                     return None
 
-            # Fixed workers over an iterator: pending tasks are bounded by
-            # self.concurrency instead of one task per community. Outcomes are
-            # written back by input position, so report order stays deterministic.
+            # Fixed workers over an iterator bound pending tasks by concurrency
+            # while storing outcomes by input position for deterministic order.
             pending_communities = iter(enumerate(communities))
 
             async def _community_worker(bar) -> None:
@@ -384,8 +324,11 @@ class CommunitySummarizer:
                         outcomes[position] = await _process_one(comm)
                     except Exception as error:  # noqa: BLE001 - reported, not raised
                         stats.failed += 1
-                        _record_error(
-                            comm.get("id", ""), error, "Community report preparation failed."
+                        self._record_build_error(
+                            stats,
+                            comm.get("id", ""),
+                            error,
+                            "Community report preparation failed.",
                         )
                         logger.error(
                             "unexpected error reporting community: %s", error
@@ -411,19 +354,121 @@ class CommunitySummarizer:
                             task.cancel()
                     await asyncio.gather(*workers, return_exceptions=True)
 
-            results: list[dict] = []
-            for outcome in outcomes:
-                if outcome is not None:
-                    results.append(outcome)
-
-            stats.elapsed_seconds = time.monotonic() - start
-            delta = usage_delta(before, usage_snapshot(self.llm))
-            delta_totals = delta.get("totals", {})
-            stats.llm_calls = delta_totals.get("calls", 0)
-            stats.input_tokens = delta_totals.get("input_tokens", 0)
-            stats.output_tokens = delta_totals.get("output_tokens", 0)
+            results = [outcome for outcome in outcomes if outcome is not None]
+            self._finalize_build_stats(stats, before, start)
             self._generation_changed = generation_changed
             return results, stats
+
+    def _resolve_auto_generation(
+        self,
+        level: int,
+        supports_guards: bool,
+        observed_generations: list[str | None] | None,
+        generation_read_error: Exception | None,
+    ) -> tuple[bool, str | None | object]:
+        """Resolve generation binding for an auto-captured invocation."""
+        if not supports_guards:
+            self._log_unguarded_once()
+            return True, _GENERATION_UNGUARDED
+        if generation_read_error is not None:
+            logger.error(
+                "cannot capture a community generation for level %s: "
+                "%s; no report is written",
+                level,
+                generation_read_error,
+            )
+            return False, _GENERATION_UNGUARDED
+        if not observed_generations or len(observed_generations) != 1:
+            logger.error(
+                "cannot capture one community generation for level %s "
+                "(observed %r); no report is written",
+                level,
+                observed_generations,
+            )
+            return False, _GENERATION_UNGUARDED
+        return True, observed_generations[0]
+
+    def _record_build_error(
+        self, stats: BuildStats, cid: str, error: Exception, message: str
+    ) -> None:
+        """Append one error entry while redacting custom types and messages by default."""
+        name = type(error).__name__
+        known_types = {
+            "Exception", "RuntimeError", "ValueError", "TypeError", "KeyError",
+            "TimeoutError", "ConnectionError", "JSONDecodeError",
+            "ReportValidationError",
+        }
+        stats.errors.append({
+            "community_id": cid,
+            "error_type": (
+                name if self.include_error_details or name in known_types
+                else "Exception"
+            ),
+            "message": str(error) if self.include_error_details else message,
+        })
+
+    async def _persist_report(
+        self,
+        report: CommunityReport,
+        guarded: bool,
+        invocation_generation: str | None | object,
+    ) -> bool:
+        """Store one generated report via guarded or public store API."""
+        if guarded:
+            return bool(
+                await asyncio.to_thread(
+                    cast(Any, self.graph_store)._store_community_report_guarded,
+                    report,
+                    self.graph_name,
+                    expected_generation=invocation_generation,
+                )
+            )
+        await asyncio.to_thread(
+            self.graph_store.store_community_report,
+            report,
+            self.graph_name,
+        )
+        return True
+
+    async def _mark_report_failed_safe(
+        self,
+        cid: str,
+        level: int,
+        error: Exception,
+        guarded: bool,
+        invocation_generation: str | None | object,
+    ) -> bool:
+        """Record failure status on the store and return False if guarded write is stale."""
+        with contextlib.suppress(Exception):
+            if guarded:
+                marked = await asyncio.to_thread(
+                    cast(Any, self.graph_store)._mark_community_report_failed_guarded,
+                    self.graph_name,
+                    cid,
+                    level,
+                    str(error),
+                    expected_generation=invocation_generation,
+                )
+                return bool(marked)
+            await asyncio.to_thread(
+                self.graph_store.mark_community_report_failed,
+                self.graph_name,
+                cid,
+                level,
+                str(error),
+            )
+        return True
+
+    def _finalize_build_stats(
+        self, stats: BuildStats, before: dict | None, start: float
+    ) -> None:
+        """Populate timing and LLM usage delta fields on BuildStats."""
+        stats.elapsed_seconds = time.monotonic() - start
+        delta = usage_delta(before, usage_snapshot(self.llm))
+        delta_totals = delta.get("totals", {})
+        stats.llm_calls = delta_totals.get("calls", 0)
+        stats.input_tokens = delta_totals.get("input_tokens", 0)
+        stats.output_tokens = delta_totals.get("output_tokens", 0)
 
     def _bind_community_generation(self, expected_generation: str | None) -> None:
         """Bind the detection token for every report write in this summarizer."""
