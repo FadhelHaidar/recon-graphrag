@@ -55,6 +55,12 @@ from recon_graphrag.retrieval._drift_helpers import (
     resolve_primer_reports,
     validate_drift_json,
 )
+from recon_graphrag.retrieval._drift_primer import (
+    hyde_rerank,
+    primer_with_folds,
+    run_fallback_search,
+    run_primer_phase,
+)
 from recon_graphrag.retrieval._drift_prompts import (
     ACTION_PROMPT,
     FALLBACK_ANSWER_PROMPT,
@@ -322,137 +328,10 @@ class DriftSearchRetriever:
         embed_cache: dict[str, list[float]] | None = None,
     ) -> dict:
         """Embed query, search community reports, parse primer JSON."""
-        if query_vector is None:
-            phase_start = time.monotonic()
-            try:
-                query_vector = await self._embed_cached(query, embed_cache)
-            except Exception as e:
-                state.failures.append(f"query embedding failed: {e}")
-                return {"fallback": True, "fallback_reason": "query_embedding_failed"}
-            logger.debug(
-                "drift phase=embed ms=%d",
-                int((time.monotonic() - phase_start) * 1000),
-            )
-
-        if resolved_level is None and not unrestricted:
-            return {
-                "fallback": True,
-                "fallback_reason": "no_community_level",
-                "query_vector": query_vector,
-            }
-
-        try:
-            reports = await asyncio.to_thread(
-                self.graph_store.vector_search_community_reports,
-                query_vector=query_vector,
-                graph_name=self.graph_name,
-                top_k=primer_top_k,
-                level=resolved_level,
-            )
-        except Exception as e:
-            state.failures.append(f"report vector search failed: {e}")
-            return {
-                "fallback": True,
-                "fallback_reason": "missing_report_embeddings",
-                "query_vector": query_vector,
-            }
-
-        if not reports:
-            return {
-                "fallback": True,
-                "fallback_reason": "no_report_results",
-                "query_vector": query_vector,
-            }
-
-        if config.use_hyde:
-            phase_start = time.monotonic()
-            reports = await self._hyde_rerank(
-                query,
-                reports,
-                query_vector,
-                state,
-                config,
-                call_lock,
-                resolved_level,
-                primer_top_k,
-                embed_cache=embed_cache,
-            )
-            logger.debug(
-                "drift phase=hyde ms=%d reports=%d",
-                int((time.monotonic() - phase_start) * 1000),
-                len(reports),
-            )
-            if not reports:
-                return {
-                    "fallback": True,
-                    "fallback_reason": "hyde_rerank_failed",
-                    "query_vector": query_vector,
-                }
-
-        state.primer_reports = reports
-        report_keys = self._primer_report_keys(reports) if unrestricted else None
-        selected_reports = None
-
-        if config.primer_folds > 1:
-            data, selected_reports = await self._primer_with_folds(
-                query, reports, state, config, conversation_history, call_lock, report_keys
-            )
-        else:
-            report_context = self._format_primer_reports(reports, report_keys)
-            prompt = PRIMER_PROMPT.format(
-                query=query,
-                report_context=report_context,
-                conversation_history=self._format_history(conversation_history),
-            )
-            try:
-                response = await self._invoke_llm(
-                    prompt, state, config.max_llm_calls, call_lock, "primer"
-                )
-                data = await self._parse_json_strict(
-                    response.content,
-                    state,
-                    phase="primer",
-                    max_llm_calls=config.max_llm_calls,
-                    call_lock=call_lock,
-                )
-            except Exception as e:
-                state.failures.append(f"primer LLM failed: {e}")
-                return {
-                    "fallback": True,
-                    "fallback_reason": "primer_llm_failed",
-                    "query_vector": query_vector,
-                }
-            if report_keys is not None:
-                selected_reports = self._resolve_primer_reports(
-                    reports, report_keys, data["report_ids"]
-                )
-
-        self._normalize_primer_report_text(data, report_keys)
-
-        primer_action = DriftAction(
-            id="primer",
-            parent_id=None,
-            depth=0,
-            query=query,
-            answer=data.get("answer", ""),
-            score=float(data.get("score", 0)),
-            status="completed",
-            context=self._format_primer_reports(reports),
-            follow_ups=data.get("follow_ups", []),
-            references=data.get("references", []),
-            report_ids=(
-                data.get("report_ids", [])
-                if selected_reports is None
-                else [self._primer_report_identity(report)[0] for report in selected_reports]
-            ),
+        return await run_primer_phase(
+            self, query, state, resolved_level, primer_top_k, conversation_history,
+            query_vector, config, call_lock, unrestricted=unrestricted, embed_cache=embed_cache,
         )
-        state.actions.append(primer_action)
-
-        return {
-            "fallback": False,
-            "query_vector": query_vector,
-            "selected_reports": selected_reports,
-        }
 
     async def _hyde_rerank(
         self,
@@ -468,40 +347,10 @@ class DriftSearchRetriever:
         embed_cache: dict[str, list[float]] | None = None,
     ) -> list[dict]:
         """Generate hypothetical answer, re-embed, re-search reports."""
-        # hash() is salted per process; crc32 keeps template choice reproducible.
-        rng = _random.Random(zlib.crc32(query.encode("utf-8")))
-        template = rng.choice(reports)
-        template_text = template.get("report_text", "")
-
-        hyde_prompt = HYDE_PROMPT.format(query=query, template_report=template_text)
-        try:
-            response = await self._invoke_llm(
-                hyde_prompt, state, config.max_llm_calls, call_lock, "hyde"
-            )
-            hypothetical = response.content
-        except Exception as e:
-            state.failures.append(f"HyDE LLM failed: {e}")
-            return reports
-
-        try:
-            hyde_vector = await self._embed_cached(hypothetical, embed_cache)
-        except Exception as e:
-            state.failures.append(f"HyDE embedding failed: {e}")
-            return reports
-
-        try:
-            reranked = await asyncio.to_thread(
-                self.graph_store.vector_search_community_reports,
-                query_vector=hyde_vector,
-                graph_name=self.graph_name,
-                top_k=primer_top_k,
-                level=resolved_level,
-            )
-        except Exception as e:
-            state.failures.append(f"HyDE re-search failed: {e}")
-            return reports
-
-        return reranked if reranked else reports
+        return await hyde_rerank(
+            self, query, reports, query_vector, state, config, call_lock,
+            resolved_level, primer_top_k, embed_cache=embed_cache,
+        )
 
     async def _primer_with_folds(
         self,
@@ -514,82 +363,9 @@ class DriftSearchRetriever:
         report_keys: _PrimerReportKeys | None,
     ) -> tuple[dict, list[dict] | None]:
         """Run primer folds in parallel and combine follow-ups and report selections."""
-        folds = self._split_into_folds(reports, config.primer_folds)
-
-        async def _process_fold(fold_reports: list[dict]) -> dict | None:
-            report_context = self._format_primer_reports(fold_reports, report_keys)
-            prompt = PRIMER_PROMPT.format(
-                query=query,
-                report_context=report_context,
-                conversation_history=self._format_history(conversation_history),
-            )
-            try:
-                response = await self._invoke_llm(
-                    prompt, state, config.max_llm_calls, call_lock, "primer_fold"
-                )
-                return await self._parse_json_strict(
-                    response.content,
-                    state,
-                    phase="primer",
-                    max_llm_calls=config.max_llm_calls,
-                    call_lock=call_lock,
-                )
-            except Exception as e:
-                state.failures.append(f"primer fold LLM failed: {e}")
-                return None
-
-        results = await asyncio.gather(*[_process_fold(f) for f in folds])
-
-        best_data = None
-        best_score = -1.0
-        all_follow_ups: list[str] = []
-        all_report_ids: list[str] = []
-        all_references: list[dict] = []
-        explicit_reports: list[dict] = []
-        seen_reports: list[dict] = []
-
-        for data, fold_reports in zip(results, folds, strict=True):
-            if data is None:
-                continue
-            score = float(data.get("score", 0))
-            if score > best_score:
-                best_score = score
-                best_data = data
-            all_follow_ups.extend(data.get("follow_ups", []))
-            report_ids = data.get("report_ids", [])
-            all_report_ids.extend(report_ids)
-            all_references.extend(data.get("references", []))
-            if report_keys is not None:
-                if report_ids:
-                    explicit_reports.extend(
-                        self._resolve_primer_reports(fold_reports, report_keys, report_ids)
-                    )
-                else:
-                    seen_reports.extend(fold_reports)
-
-        selected_reports = None
-        if report_keys is not None:
-            # Attempted selections must not widen to rows from other folds.
-            selected_reports = list(
-                {
-                    self._primer_report_identity(report): report
-                    for report in (explicit_reports if all_report_ids else seen_reports)
-                }.values()
-            )
-
-        if best_data is None:
-            return {
-                "answer": "No relevant information found.",
-                "score": 0,
-                "follow_ups": [],
-                "report_ids": [],
-                "references": [],
-            }, selected_reports
-
-        best_data["follow_ups"] = list(dict.fromkeys(all_follow_ups))
-        best_data["report_ids"] = list(dict.fromkeys(all_report_ids))
-        best_data["references"] = all_references
-        return best_data, selected_reports
+        return await primer_with_folds(
+            self, query, reports, state, config, conversation_history, call_lock, report_keys,
+        )
 
     @staticmethod
     def _split_into_folds(reports: list[dict], n_folds: int) -> list[list[dict]]:
@@ -985,18 +761,13 @@ class DriftSearchRetriever:
         )
         action_context = "\n\n".join(i.text for i in packed.included)
 
-        all_citations = []
-        seen_cite_keys: set[tuple[str, str]] = set()
         packed_ids = {i.id for i in packed.included}
-        for a in completed:
-            if a.id not in packed_ids:
-                continue
-            for cite in a.citations:
-                key = (cite.document_id, cite.chunk_id)
-                if key not in seen_cite_keys:
-                    seen_cite_keys.add(key)
-                    all_citations.append(cite)
-
+        raw_citations = [
+            cite
+            for action in completed
+            if action.id in packed_ids
+            for cite in action.citations
+        ]
         report_refs = (
             self._extract_report_refs_from_state(state, selected_reports)
             if "primer" in packed_ids
@@ -1004,21 +775,19 @@ class DriftSearchRetriever:
         )
         if report_refs:
             try:
-                ref_citations = await asyncio.to_thread(
-                    resolve_reference_citations,
-                    self.graph_store,
-                    self.graph_name,
-                    report_refs,
+                raw_citations.extend(
+                    await asyncio.to_thread(
+                        resolve_reference_citations,
+                        self.graph_store,
+                        self.graph_name,
+                        report_refs,
+                    )
                 )
-                for cite in ref_citations:
-                    key = (cite.document_id, cite.chunk_id)
-                    if key not in seen_cite_keys:
-                        seen_cite_keys.add(key)
-                        all_citations.append(cite)
             except Exception:
                 state.failures.append(
                     {"code": "citation_resolution_failed", "stage": "reference"}
                 )
+        all_citations = _dedupe_citations(raw_citations)
 
         graph = (
             await self._reduction_graph_evidence(
@@ -1118,79 +887,11 @@ class DriftSearchRetriever:
         embed_cache: dict[str, list[float]] | None = None,
     ) -> SearchResult:
         """Fall back to local-style retrieval when report embeddings missing."""
-        logger.warning("DRIFT falling back to local-style retrieval: %s", reason)
-        fallback_vector = query_vector
-        if fallback_vector is None:
-            fallback_vector = await self._embed_cached(query, embed_cache)
-        retriever_result = await self._retriever.search(
-            query_text=query,
-            query_vector=fallback_vector,
-            top_k=top_k,
-            effective_search_ratio=effective_search_ratio,
-            query_params=self._retrieval_params(query_params, fallback_vector),
-            ranker=ranker,
-            alpha=alpha,
-        )
-
-        entity_context = _format_entity_context(retriever_result, drift=True)
-        graph = {}
-        if include_graph_evidence:
-            graph = await build_evidence(
-                graph_name=self.graph_name,
-                mode="drift",
-                graph_store=self.graph_store,
-                rows=[
-                    item.content
-                    for item in (retriever_result.items if retriever_result else [])
-                    if isinstance(item.content, dict)
-                ],
-                provenance={"fallback_reason": reason},
-            )
-        chunk_ids = _source_chunk_ids_from_result(retriever_result)
-        citations = []
-        if chunk_ids:
-            try:
-                citations = await asyncio.to_thread(
-                    resolve_chunk_citations,
-                    self.graph_store,
-                    self.graph_name,
-                    chunk_ids,
-                )
-            except Exception:
-                state.failures.append(
-                    {"code": "citation_resolution_failed", "stage": "chunk"}
-                )
-
-        trace = self._build_trace(state)
-        trace["fallback_reason"] = reason
-        if not synthesize_response:
-            metadata = {
-                "synthesize_response": False,
-                "response_synthesis_skipped": True,
-                "drift_fallback_reason": reason,
-                "drift_trace": trace,
-            }
-            return self._build_search_result(
-                query, "", entity_context, citations, metadata, graph
-            )
-
-        prompt = FALLBACK_ANSWER_PROMPT.format(query=query, context=entity_context)
-        try:
-            response = await self._invoke_llm(
-                prompt, state, self.config.max_llm_calls, call_lock, "fallback"
-            )
-            answer = response.content
-        except Exception as error:
-            state.failures.append(f"fallback LLM failed: {error}")
-            answer = "Failed to generate answer."
-
-        return self._build_search_result(
-            query,
-            answer,
-            entity_context,
-            citations,
-            {"drift_fallback_reason": reason, "drift_trace": trace},
-            graph,
+        return await run_fallback_search(
+            self, query, state, top_k, effective_search_ratio, query_params, ranker, alpha,
+            synthesize_response, reason, call_lock,
+            include_graph_evidence=include_graph_evidence, query_vector=query_vector,
+            embed_cache=embed_cache,
         )
 
     async def _parse_json_strict(
@@ -1244,73 +945,23 @@ class DriftSearchRetriever:
         )
         return response
 
-    @staticmethod
-    def _decode_json(content: str) -> dict:
-        return decode_drift_json(content)
+    _decode_json = staticmethod(decode_drift_json)
+    _extract_json_object = staticmethod(extract_json_object)
+    _normalize_question = staticmethod(normalize_question)
+    _primer_report_identity = staticmethod(primer_report_identity)
+    _primer_report_keys = staticmethod(primer_report_keys)
+    _resolve_primer_reports = staticmethod(resolve_primer_reports)
+    _normalize_primer_report_text = staticmethod(normalize_primer_report_text)
+    _primer_report_aliases = staticmethod(primer_report_aliases)
+    _replace_primer_report_aliases = staticmethod(replace_primer_report_aliases)
+    _format_primer_reports = staticmethod(format_primer_reports)
+    _format_history = staticmethod(format_history)
+    _extract_report_refs_from_state = staticmethod(extract_report_refs_from_state)
+    _build_trace = staticmethod(build_trace)
 
     @staticmethod
     def _validate_drift_json(data: dict, phase: str) -> dict:
         return validate_drift_json(data, phase, log=logger)
-
-    @staticmethod
-    def _extract_json_object(content: str) -> dict:
-        return extract_json_object(content)
-
-    @staticmethod
-    def _normalize_question(question: str) -> str:
-        return normalize_question(question)
-
-    @staticmethod
-    def _primer_report_identity(report: dict) -> tuple[str, int | None]:
-        return primer_report_identity(report)
-
-    @staticmethod
-    def _primer_report_keys(reports: list[dict]) -> _PrimerReportKeys:
-        return primer_report_keys(reports)
-
-    @staticmethod
-    def _resolve_primer_reports(
-        reports: list[dict], keys: _PrimerReportKeys, report_ids: list[str]
-    ) -> list[dict]:
-        return resolve_primer_reports(reports, keys, report_ids)
-
-    @staticmethod
-    def _normalize_primer_report_text(
-        data: dict, report_keys: _PrimerReportKeys | None
-    ) -> None:
-        normalize_primer_report_text(data, report_keys)
-
-    @staticmethod
-    def _primer_report_aliases(
-        report_keys: _PrimerReportKeys, reports: list[dict] | None = None
-    ) -> dict[str, tuple[str, int | None]]:
-        return primer_report_aliases(report_keys, reports)
-
-    @staticmethod
-    def _replace_primer_report_aliases(
-        text: str, aliases: dict[str, tuple[str, int | None]]
-    ) -> str:
-        return replace_primer_report_aliases(text, aliases)
-
-    @staticmethod
-    def _format_primer_reports(
-        reports: list[dict], report_keys: _PrimerReportKeys | None = None
-    ) -> str:
-        return format_primer_reports(reports, report_keys)
-
-    @staticmethod
-    def _format_history(history: str) -> str:
-        return format_history(history)
-
-    @staticmethod
-    def _extract_report_refs_from_state(
-        state: DriftQueryState, selected_reports: list[dict] | None = None
-    ) -> list[dict]:
-        return extract_report_refs_from_state(state, selected_reports)
-
-    @staticmethod
-    def _build_trace(state: DriftQueryState) -> dict:
-        return build_trace(state)
 
 
 __all__ = [
