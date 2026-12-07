@@ -13,7 +13,7 @@ import asyncio
 import hashlib
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -54,7 +54,6 @@ from recon_graphrag.observability import (
     render_usage_table,
     run_scope,
     track_usage,
-    usage_delta,
     usage_snapshot,
 )
 from recon_graphrag.utils.tokens import TiktokenTokenCounter, TokenCounter
@@ -407,17 +406,7 @@ class GraphBuilderPipeline:
                 for position, envelope in pending:
                     results[position] = await _build_one(envelope)
 
-            workers = [
-                asyncio.create_task(_document_worker())
-                for _ in range(max(int(document_concurrency), 1))
-            ]
-            try:
-                await asyncio.gather(*workers)
-            finally:
-                for task in workers:
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*workers, return_exceptions=True)
+            await self._run_workers(_document_worker, max(int(document_concurrency), 1))
 
             completed: list[dict] = []
             for result in results:
@@ -722,17 +711,9 @@ class GraphBuilderPipeline:
         with tqdm_asyncio(
             total=len(pending_rows), desc="Extracting rows", disable=None
         ) as bar:
-            workers = [
-                asyncio.create_task(_extract_worker(bar))
-                for _ in range(max(int(extraction_concurrency), 1))
-            ]
-            try:
-                await asyncio.gather(*workers)
-            finally:
-                for task in workers:
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*workers, return_exceptions=True)
+            await self._run_workers(
+                lambda: _extract_worker(bar), max(int(extraction_concurrency), 1)
+            )
 
     async def _extract_chunk(
         self,
@@ -808,6 +789,18 @@ class GraphBuilderPipeline:
             raise ValueError("extraction_concurrency must be at least 1")
         if document_concurrency is not None and document_concurrency < 1:
             raise ValueError("document_concurrency must be at least 1")
+
+    @staticmethod
+    async def _run_workers(factory: Callable[[], Any], count: int) -> None:
+        """Run fixed worker tasks, then cancel and drain any survivors."""
+        workers = [asyncio.create_task(factory()) for _ in range(count)]
+        try:
+            await asyncio.gather(*workers)
+        finally:
+            for task in workers:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
 
     @staticmethod
     def _identity_properties(schema: GraphSchema) -> dict[str, str] | None:
@@ -1018,17 +1011,9 @@ class GraphBuilderPipeline:
                 bar.update(1)
 
         with tqdm_asyncio(total=total, desc="Extracting", disable=None) as bar:
-            workers = [
-                asyncio.create_task(_extract_worker(bar))
-                for _ in range(max(int(extraction_concurrency), 1))
-            ]
-            try:
-                await asyncio.gather(*workers)
-            finally:
-                for task in workers:
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*workers, return_exceptions=True)
+            await self._run_workers(
+                lambda: _extract_worker(bar), max(int(extraction_concurrency), 1)
+            )
 
         tqdm_asyncio.write(
             f"extraction complete: {len(chunk_extractions)}/{total} succeeded, "
@@ -1213,6 +1198,7 @@ class GraphBuilderPipeline:
             return str(explicit)
         source = metadata.get("source") or metadata.get("title")
         if source:
+            # Slipugged slugs collided ("A/B" → "a-b" == "A-B"); hash instead.
             return f"doc:{self._hash_text(str(source))[:16]}"
         return f"doc:{text_hash[:16]}"
 
@@ -1239,12 +1225,4 @@ class GraphBuilderPipeline:
         return result
 
     def _make_document_id(self, text: str, metadata: dict) -> str:
-        explicit = metadata.get("document_id")
-        if explicit:
-            return str(explicit)
-        source = metadata.get("source") or metadata.get("title")
-        if source:
-            # Slipugged slugs collided ("A/B" → "a-b" == "A-B"); hash instead.
-            return f"doc:{self._hash_text(str(source))[:16]}"
-
-        return f"doc:{self._hash_text(text)[:16]}"
+        return self._make_document_id_from_hash(self._hash_text(text), metadata)
