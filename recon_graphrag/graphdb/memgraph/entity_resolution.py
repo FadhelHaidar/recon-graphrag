@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import logging
-import time
 from copy import copy
 from dataclasses import replace
 
-from recon_graphrag.entity_text import entity_domain_type
 from recon_graphrag.graphdb._provenance import (
     build_uid,
     preflight_merge_ownership,
@@ -21,15 +19,7 @@ from recon_graphrag.graphdb.entity_resolution import (
     _first_property_value,
     _normalize_name,
 )
-from recon_graphrag.graphdb.store_base import (
-    WRITE_RETRY_ATTEMPTS as _MERGE_RETRY_ATTEMPTS,
-)
-from recon_graphrag.graphdb.store_base import (
-    WRITE_RETRY_DELAY_SECONDS as _MERGE_RETRY_DELAY_SECONDS,
-)
-from recon_graphrag.graphdb.store_base import (
-    is_retryable_write_error as _is_retryable_write_error,
-)
+from recon_graphrag.graphdb.store_base import QueryExecutor
 
 logger = logging.getLogger(__name__)
 _STRUCTURAL_REL_TYPES = frozenset({"FROM_CHUNK", "SUBJECT_OF", "IN_COMMUNITY"})
@@ -37,108 +27,31 @@ _SCALAR_BOOKKEEPING_KEYS = ("title", "created", "updated")
 
 
 class _MemgraphEntityResolver(BaseEntityResolver):
-    def _load_entities(
-        self, graph_name: str, resolve_property: str
-    ) -> list[_EntityRecord]:
-        prop = escape_cypher_identifier(resolve_property)
-        rows = self.graph_store.execute_query(
-            f"""
-            MATCH (e:__Entity__)
-            WHERE e.graph_name = $graph_name
-              AND e.{prop} IS NOT NULL
-            RETURN
-              id(e) AS node_id,
-              e.id AS entity_id,
-              e.graph_name AS graph_name,
-              e.{prop} AS resolve_value,
-              labels(e) AS labels,
-              properties(e) AS properties
-            """,
-            {"graph_name": graph_name},
+    _node_id_fn = "id"
+    _default_node_id = 0
+    _merge_log_prefix = "merge group"
+
+    def _prepare_merge_group(
+        self, group: list[_EntityRecord]
+    ) -> list[_EntityRecord] | None:
+        sorted_group = sorted(
+            group,
+            key=lambda e: len(e.resolve_value) if e.resolve_value else 0,
+            reverse=True,
         )
+        if len(sorted_group) < 2:
+            return None
+        return sorted_group
 
-        entities = []
-        for row in rows:
-            labels = row.get("labels", [])
-            domain_label = entity_domain_type(
-                labels=labels, entity_type=row.get("properties", {}).get("type"),
-                fallback="__Entity__",
-            )
-            resolve_value = row.get("resolve_value", "")
-            entities.append(
-                _EntityRecord(
-                    node_id=row.get("node_id", 0),
-                    entity_id=row.get("entity_id", ""),
-                    graph_name=row.get("graph_name", ""),
-                    domain_label=domain_label,
-                    resolve_value=resolve_value,
-                    normalized_value=_normalize_name(resolve_value),
-                    properties=row.get("properties", {}),
-                )
-            )
-        return entities
-
-    def _merge_groups(
-        self, groups: list[list[_EntityRecord]], resolve_property: str
-    ) -> int:
-        transaction = getattr(self.graph_store, "_transaction", None)
-        if not callable(transaction):
-            raise RuntimeError(  # noqa: TRY004 - missing store capability
-                "Entity merging requires a store with _transaction() support; "
-                "no nodes were merged."
-            )
-
-        # Check every group against the current ownership rules before the
-        # first group writes. Each attempt still rechecks its own group, but
-        # this preflight does not make the complete run atomic.
-        preflight_merge_ownership(self.graph_store, groups, "id")
-
-        merged_nodes = 0
-        for group in groups:
-            sorted_group = sorted(
-                group,
-                key=lambda e: len(e.resolve_value) if e.resolve_value else 0,
-                reverse=True,
-            )
-            if len(sorted_group) < 2:
-                continue
-            if self._merge_group(sorted_group, resolve_property, transaction):
-                merged_nodes += len(sorted_group)
-
-        return merged_nodes
-
-    def _merge_group(
+    def _merge_group_in_tx(
         self,
         group: list[_EntityRecord],
         resolve_property: str,
-        transaction,
+        executor: QueryExecutor,
     ) -> bool:
-        """Merge one group, re-reading state in each fresh transaction attempt."""
-        for attempt in range(1, _MERGE_RETRY_ATTEMPTS + 1):
-            try:
-                with transaction() as executor:
-                    scoped = copy(self)
-                    scoped.graph_store = executor
-                    merged = scoped._merge_group_once(group, resolve_property)
-                return merged
-            except Exception as error:
-                if (
-                    not _is_retryable_write_error(error)
-                    or attempt == _MERGE_RETRY_ATTEMPTS
-                ):
-                    raise
-                logger.warning(
-                    "merge group rolled back: graph_name=%s "
-                    "canonical_entity_id=%s attempt=%s/%s error=%s: %s",
-                    group[0].graph_name,
-                    group[0].entity_id,
-                    attempt,
-                    _MERGE_RETRY_ATTEMPTS,
-                    type(error).__name__,
-                    error,
-                )
-                time.sleep(_MERGE_RETRY_DELAY_SECONDS * attempt)
-        raise AssertionError("unreachable: retry loop exhausted without raising")
+        scoped = copy(self)
+        scoped.graph_store = executor
+        return scoped._merge_group_once(group, resolve_property)
 
     def _merge_group_once(
         self, group: list[_EntityRecord], resolve_property: str

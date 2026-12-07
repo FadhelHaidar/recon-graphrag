@@ -8,19 +8,15 @@ Neo4j and Memgraph without a vector index or backend-specific function.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import math
 
-from tqdm.asyncio import tqdm_asyncio
-
-from recon_graphrag.embeddings.base import BaseEmbedder
-from recon_graphrag.entity_text import embedder_fingerprint, text_fingerprint
+from recon_graphrag.embeddings._runner import run_node_embedding_loop
+from recon_graphrag.embeddings.base import _DEFAULT_CONCURRENCY, BaseEmbedder
+from recon_graphrag.entity_text import embedder_fingerprint
 from recon_graphrag.graphdb.base import GraphStore
 
 logger = logging.getLogger(__name__)
-
-_DEFAULT_CONCURRENCY = 10
 
 
 def _normalize(vector: list[float]) -> list[float]:
@@ -58,90 +54,48 @@ class ChunkEmbedder:
         Embeds concurrently up to ``self.concurrency`` at a time, then
         batch-upserts all vectors at once.
         """
-        total = 0
-        semaphore = asyncio.Semaphore(self.concurrency)
-        attempted_ids: set[str | int] = set()
-        model_fingerprint = self.model_fingerprint
         fetch_excluding = getattr(
             self.graph_store, "_get_unembedded_chunks_excluding", None
         )
 
-        while True:
+        def _fetch(limit: int, attempted: set[str | int]) -> list[dict]:
             if callable(fetch_excluding):
-                chunks = await asyncio.to_thread(
-                    fetch_excluding,
+                return fetch_excluding(
                     graph_name=self.graph_name,
-                    limit=batch_size,
-                    model_fingerprint=model_fingerprint,
-                    exclude_ids=list(attempted_ids),
+                    limit=limit,
+                    model_fingerprint=self.model_fingerprint,
+                    exclude_ids=list(attempted),
                 )
-            else:
-                chunks = await asyncio.to_thread(
-                    self.graph_store.get_unembedded_chunks,
-                    graph_name=self.graph_name,
-                    limit=batch_size,
-                    model_fingerprint=model_fingerprint,
-                )
-            if not chunks:
-                break
-
-            # Keep termination protection even if an adapter ignores exclusions.
-            chunks = [chunk for chunk in chunks if chunk["id"] not in attempted_ids]
-            if not chunks:
-                logger.warning(
-                    "stopping: %s chunks could not be embedded (no progress); "
-                    "leaving them unembedded",
-                    len(attempted_ids),
-                )
-                break
-            attempted_ids.update(chunk["id"] for chunk in chunks)
-
-            async def _embed(chunk: dict):
-                async with semaphore:
-                    try:
-                        embedding = await self.embedder.async_embed_query(chunk["text"])
-                        return chunk["id"], _normalize(embedding)
-                    except Exception as embed_error:
-                        return embed_error
-
-            results = await tqdm_asyncio.gather(
-                *[_embed(chunk) for chunk in chunks],
-                desc="Embedding chunks",
-                disable=None,
+            return self.graph_store.get_unembedded_chunks(
+                graph_name=self.graph_name,
+                limit=limit,
+                model_fingerprint=self.model_fingerprint,
             )
 
-            ids, embeddings, fingerprints = [], [], []
-            for chunk, result in zip(chunks, results, strict=True):
-                if isinstance(result, Exception):
-                    logger.warning(
-                        "error embedding chunk id=%s type=%s",
-                        chunk.get("chunk_id", chunk["id"]),
-                        type(result).__name__,
-                    )
-                    logger.debug(
-                        "error embedding chunk id=%s: %s",
-                        chunk.get("chunk_id", chunk["id"]),
-                        result,
-                    )
-                elif result is not None:
-                    ids.append(result[0])
-                    embeddings.append(result[1])
-                    # Fingerprint the exact text sent to the embedder; a
-                    # replaced chunk text must not accept this vector.
-                    fingerprints.append(text_fingerprint(chunk["text"]))
+        def _log_failure(chunk: dict, error: Exception) -> None:
+            logger.warning(
+                "error embedding chunk id=%s type=%s",
+                chunk.get("chunk_id", chunk["id"]),
+                type(error).__name__,
+            )
+            logger.debug(
+                "error embedding chunk id=%s: %s",
+                chunk.get("chunk_id", chunk["id"]),
+                error,
+            )
 
-            if ids:
-                await asyncio.to_thread(
-                    self.graph_store.upsert_vectors,
-                    ids,
-                    "embedding",
-                    embeddings,
-                    content_fingerprints=fingerprints,
-                    model_fingerprint=model_fingerprint,
-                )
-                total += len(ids)
-
-        if total == 0:
-            logger.info("all chunks already have embeddings")
-        else:
-            logger.info("embedded %s chunks", total)
+        await run_node_embedding_loop(
+            graph_store=self.graph_store,
+            embedder=self.embedder,
+            model_fingerprint=self.model_fingerprint,
+            concurrency=self.concurrency,
+            batch_size=batch_size,
+            desc="Embedding chunks",
+            item_label="chunks",
+            logger=logger,
+            fetch_batch=_fetch,
+            build_text=lambda chunk: chunk["text"],
+            log_failure=_log_failure,
+            transform_vector=_normalize,
+            summary_mode="total",
+        )

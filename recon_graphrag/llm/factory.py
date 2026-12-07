@@ -12,11 +12,14 @@ from typing import Any, Optional
 from recon_graphrag.llm.base import BaseLLM, LLMResponse, LLMUsage
 from recon_graphrag.providers._compat import (
     OpenAICompatibleProviderError,
+    _field_value,
+    _ollama_clients,
+    _openai_clients,
     _response_error,
     _safe_response_summary,
+    _with_azure_deployment,
+    _with_openrouter_default,
 )
-
-_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
 
 def create_llm(provider: str, **kwargs: Any) -> BaseLLM:
@@ -54,23 +57,11 @@ class OpenAIChatLLM:
         azure: bool = False,
         **kwargs: Any,
     ):
-        try:
-            import openai
-        except ImportError as exc:
-            raise ImportError(
-                "Could not import openai Python client. "
-                "Install it with `pip install openai`."
-            ) from exc
-
         self.model_name = model_name
         self.model_params = model_params or {}
         self.azure = azure
         self.azure_endpoint = kwargs.get("azure_endpoint")
-        self.openai = openai
-        client_cls = openai.AzureOpenAI if azure else openai.OpenAI
-        async_client_cls = openai.AsyncAzureOpenAI if azure else openai.AsyncOpenAI
-        self.client = client_cls(**kwargs)
-        self.async_client = async_client_cls(**kwargs)
+        self.openai, self.client, self.async_client = _openai_clients(azure, kwargs)
 
     def invoke(self, prompt: str, **kwargs: Any) -> LLMResponse:
         params = {**self.model_params, **kwargs}
@@ -97,12 +88,7 @@ class OpenAIChatLLM:
         return _openai_chat_response_to_llm_response(response)
 
     async def aclose(self) -> None:
-        close = getattr(self.client, "close", None)
-        if callable(close):
-            close()
-        async_close = getattr(self.async_client, "close", None)
-        if inspect.iscoroutinefunction(async_close):
-            await async_close()
+        await _aclose_clients(self.client, self.async_client)
 
     def _provider_error(self, exc: Exception) -> Exception:
         if not self.azure or not _is_azure_deployment_not_found(exc):
@@ -130,18 +116,9 @@ class OllamaLLM:
         model_params: Optional[dict[str, Any]] = None,
         **kwargs: Any,
     ):
-        try:
-            import ollama
-        except ImportError as exc:
-            raise ImportError(
-                "Could not import ollama Python client. "
-                "Install it with `pip install ollama`."
-            ) from exc
-
         self.model_name = model_name
         self.model_params = model_params or {}
-        self.client = ollama.Client(**kwargs)
-        self.async_client = ollama.AsyncClient(**kwargs)
+        self.client, self.async_client = _ollama_clients(kwargs)
 
     def invoke(self, prompt: str, **kwargs: Any) -> LLMResponse:
         response = self.client.chat(
@@ -161,15 +138,21 @@ class OllamaLLM:
 
 
 def _create_azure_openai_llm(**kwargs: Any) -> BaseLLM:
-    deployment_name = kwargs.get("azure_deployment") or kwargs.get("model_name")
-    if deployment_name:
-        kwargs.setdefault("azure_deployment", deployment_name)
-    return OpenAIChatLLM(azure=True, **kwargs)
+    return OpenAIChatLLM(azure=True, **_with_azure_deployment(kwargs, "model_name"))
 
 
 def _create_openrouter_llm(**kwargs: Any) -> BaseLLM:
-    kwargs.setdefault("base_url", _OPENROUTER_BASE_URL)
-    return OpenAIChatLLM(**kwargs)
+    return OpenAIChatLLM(**_with_openrouter_default(kwargs))
+
+
+async def _aclose_clients(sync_client: Any, async_client: Any) -> None:
+    """Close a provider's synchronous and asynchronous clients."""
+    close = getattr(sync_client, "close", None)
+    if callable(close):
+        close()
+    async_close = getattr(async_client, "close", None)
+    if inspect.iscoroutinefunction(async_close):
+        await async_close()
 
 
 class AnthropicLLM:
@@ -219,12 +202,7 @@ class AnthropicLLM:
         return _anthropic_response_to_llm_response(response)
 
     async def aclose(self) -> None:
-        close = getattr(self.client, "close", None)
-        if callable(close):
-            close()
-        async_close = getattr(self.async_client, "close", None)
-        if inspect.iscoroutinefunction(async_close):
-            await async_close()
+        await _aclose_clients(self.client, self.async_client)
 
 
 def _openai_chat_response_to_llm_response(response: Any) -> LLMResponse:
@@ -264,7 +242,6 @@ def _openai_chat_response_to_llm_response(response: Any) -> LLMResponse:
     return LLMResponse(content=content, usage=usage, finish_reason=finish_reason)
 
 
-
 def _is_azure_deployment_not_found(exc: Exception) -> bool:
     status_code = getattr(exc, "status_code", None)
     code = getattr(exc, "code", None)
@@ -295,8 +272,8 @@ def _ollama_chat_response_to_llm_response(response: Any) -> LLMResponse:
     elif message is not None:
         content = getattr(message, "content", "") or ""
 
-    request_tokens = _response_value(response, "prompt_eval_count")
-    response_tokens = _response_value(response, "eval_count")
+    request_tokens = _field_value(response, "prompt_eval_count")
+    response_tokens = _field_value(response, "eval_count")
     total_tokens = None
     if request_tokens is not None and response_tokens is not None:
         total_tokens = request_tokens + response_tokens
@@ -310,8 +287,9 @@ def _ollama_chat_response_to_llm_response(response: Any) -> LLMResponse:
         else None
     )
     return LLMResponse(
-        content=content, usage=usage,
-        finish_reason=_response_value(response, "done_reason"),
+        content=content,
+        usage=usage,
+        finish_reason=_field_value(response, "done_reason"),
     )
 
 
@@ -329,12 +307,7 @@ def _anthropic_response_to_llm_response(response: Any) -> LLMResponse:
             total_tokens=response.usage.input_tokens + response.usage.output_tokens,
         )
     return LLMResponse(
-        content=content, usage=usage,
+        content=content,
+        usage=usage,
         finish_reason=getattr(response, "stop_reason", None),
     )
-
-
-def _response_value(response: Any, key: str) -> Any:
-    if isinstance(response, dict):
-        return response.get(key)
-    return getattr(response, key, None)

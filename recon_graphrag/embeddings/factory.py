@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import os
 import warnings
-from typing import Any
+from typing import Any, cast
 
 from recon_graphrag.embeddings.base import (
     BaseEmbedder,
@@ -19,11 +19,13 @@ from recon_graphrag.embeddings.base import (
 )
 from recon_graphrag.providers._compat import (
     OpenAICompatibleProviderError,
+    _ollama_clients,
+    _openai_clients,
     _response_error,
     _safe_response_summary,
+    _with_azure_deployment,
+    _with_openrouter_default,
 )
-
-_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
 
 def create_embedder(
@@ -79,20 +81,11 @@ def scale_down_embeddings(embedder: BaseEmbedder, target_dim: int) -> BaseEmbedd
 class OpenAIEmbeddings:
     """OpenAI-compatible embeddings adapter."""
 
-    def __init__(self, model: str = "text-embedding-ada-002", azure: bool = False, **kwargs: Any):
-        try:
-            import openai
-        except ImportError as exc:
-            raise ImportError(
-                "Could not import openai Python client. "
-                "Install it with `pip install openai`."
-            ) from exc
+    _supports_batch_embed = True
 
+    def __init__(self, model: str = "text-embedding-ada-002", azure: bool = False, **kwargs: Any):
         self.model = model
-        client_cls = openai.AzureOpenAI if azure else openai.OpenAI
-        async_client_cls = openai.AsyncAzureOpenAI if azure else openai.AsyncOpenAI
-        self.client = client_cls(**kwargs)
-        self.async_client = async_client_cls(**kwargs)
+        _, self.client, self.async_client = _openai_clients(azure, kwargs)
 
     def embed_query(self, text: str, **kwargs: Any) -> list[float]:
         response = self.client.embeddings.create(input=text, model=self.model, **kwargs)
@@ -106,22 +99,27 @@ class OpenAIEmbeddings:
         )
         return _openai_embedding(response)
 
+    async def _async_embed_batch(
+        self, texts: list[str], **kwargs: Any
+    ) -> list[list[float]]:
+        if not texts:
+            return []
+        response = await self.async_client.embeddings.create(
+            input=texts,
+            model=self.model,
+            **kwargs,
+        )
+        return _openai_embeddings_batch(response, len(texts))
+
 
 class OllamaEmbeddings:
     """Ollama embeddings adapter."""
 
-    def __init__(self, model: str, **kwargs: Any):
-        try:
-            import ollama
-        except ImportError as exc:
-            raise ImportError(
-                "Could not import ollama Python client. "
-                "Install it with `pip install ollama`."
-            ) from exc
+    _supports_batch_embed = True
 
+    def __init__(self, model: str, **kwargs: Any):
         self.model = model
-        self.client = ollama.Client(**kwargs)
-        self.async_client = ollama.AsyncClient(**kwargs)
+        self.client, self.async_client = _ollama_clients(kwargs)
 
     def embed_query(self, text: str, **kwargs: Any) -> list[float]:
         response = self.client.embed(model=self.model, input=text, **kwargs)
@@ -131,9 +129,21 @@ class OllamaEmbeddings:
         response = await self.async_client.embed(model=self.model, input=text, **kwargs)
         return _ollama_embedding(response)
 
+    async def _async_embed_batch(
+        self, texts: list[str], **kwargs: Any
+    ) -> list[list[float]]:
+        if not texts:
+            return []
+        response = await self.async_client.embed(
+            model=self.model, input=texts, **kwargs
+        )
+        return _ollama_embeddings_batch(response, len(texts))
+
 
 class SentenceTransformerEmbeddings:
     """SentenceTransformers embeddings adapter."""
+
+    _supports_batch_embed = True
 
     def __init__(self, model: str = "all-MiniLM-L6-v2", *args: Any, **kwargs: Any):
         try:
@@ -175,17 +185,50 @@ class SentenceTransformerEmbeddings:
     async def async_embed_query(self, text: str, **kwargs: Any) -> list[float]:
         return await asyncio.to_thread(self.embed_query, text, **kwargs)
 
+    def _embed_batch_sync(
+        self, texts: list[str], **kwargs: Any
+    ) -> list[list[float]]:
+        if not texts:
+            return []
+        result = self.model.encode(texts, **kwargs)
+        if isinstance(result, (self.torch.Tensor, self.np.ndarray)):
+            rows = result.tolist()
+        elif isinstance(result, list):
+            rows = [
+                item.tolist()
+                if isinstance(item, (self.torch.Tensor, self.np.ndarray))
+                else list(item)
+                for item in result
+            ]
+        else:
+            raise ValueError("Unexpected return type from SentenceTransformer.encode")
+        if len(rows) != len(texts):
+            raise ValueError(
+                f"Expected {len(texts)} embeddings from SentenceTransformer.encode, got {len(rows)}"
+            )
+        return [[float(v) for v in row] for row in rows]
+
+    async def _async_embed_batch(
+        self, texts: list[str], **kwargs: Any
+    ) -> list[list[float]]:
+        return await asyncio.to_thread(self._embed_batch_sync, texts, **kwargs)
+
 
 def _create_azure_openai_embedder(**kwargs: Any) -> BaseEmbedder:
-    deployment_name = kwargs.get("azure_deployment") or kwargs.get("model")
-    if deployment_name:
-        kwargs.setdefault("azure_deployment", deployment_name)
-    return OpenAIEmbeddings(azure=True, **kwargs)
+    return OpenAIEmbeddings(azure=True, **_with_azure_deployment(kwargs, "model"))
 
 
 def _create_openrouter_embedder(**kwargs: Any) -> BaseEmbedder:
-    kwargs.setdefault("base_url", _OPENROUTER_BASE_URL)
-    return OpenAIEmbeddings(**kwargs)
+    return OpenAIEmbeddings(**_with_openrouter_default(kwargs))
+
+
+def _ollama_embeddings_batch(response: Any, expected_count: int) -> list[list[float]]:
+    embeddings = getattr(response, "embeddings", None)
+    if isinstance(response, dict):
+        embeddings = response.get("embeddings", embeddings)
+    if not embeddings or len(embeddings) != expected_count:
+        raise ValueError("Failed to retrieve embeddings.")
+    return [emb if isinstance(emb, list) else list(emb) for emb in embeddings]
 
 
 def _ollama_embedding(response: Any) -> list[float]:
@@ -200,7 +243,7 @@ def _ollama_embedding(response: Any) -> list[float]:
     return embedding
 
 
-def _openai_embedding(response: Any) -> list[float]:
+def _extract_openai_data(response: Any) -> Any:
     error = _response_error(response)
     if error is not None:
         raise OpenAICompatibleProviderError.from_error(
@@ -208,14 +251,17 @@ def _openai_embedding(response: Any) -> list[float]:
             error,
             response,
         )
-
     data = getattr(response, "data", None)
     if not data:
         raise ValueError(
             "OpenAI-compatible embedding response did not include data. "
             f"Response: {_safe_response_summary(response)}"
         )
+    return data
 
+
+def _openai_embedding(response: Any) -> list[float]:
+    data = _extract_openai_data(response)
     embedding = getattr(data[0], "embedding", None)
     if embedding is None:
         raise ValueError(
@@ -223,4 +269,28 @@ def _openai_embedding(response: Any) -> list[float]:
             f"Response: {_safe_response_summary(response)}"
         )
     return list(embedding)
+
+
+def _openai_embeddings_batch(response: Any, expected_count: int) -> list[list[float]]:
+    data = _extract_openai_data(response)
+    if len(data) != expected_count:
+        raise ValueError(
+            "OpenAI-compatible embedding batch response count mismatch. "
+            f"Response: {_safe_response_summary(response)}"
+        )
+    ordered: list[list[float] | None] = [None] * expected_count
+    for pos, item in enumerate(data):
+        idx = getattr(item, "index", pos)
+        if not isinstance(idx, int) or idx < 0 or idx >= expected_count:
+            raise ValueError("Invalid embedding item index in batch response")
+        embedding = getattr(item, "embedding", None)
+        if embedding is None:
+            raise ValueError(
+                "OpenAI-compatible embedding response item did not include an embedding. "
+                f"Response: {_safe_response_summary(response)}"
+            )
+        ordered[idx] = list(embedding)
+    if any(vec is None for vec in ordered):
+        raise ValueError("Missing embedding vector in batch response")
+    return [cast(list[float], vec) for vec in ordered]
 

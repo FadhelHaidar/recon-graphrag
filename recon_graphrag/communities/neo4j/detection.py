@@ -8,91 +8,43 @@ PARENT_COMMUNITY relationships.
 from __future__ import annotations
 
 from contextlib import suppress
-from typing import Any, Optional
+from typing import Any
 from uuid import uuid4
 
+from recon_graphrag.communities._detection_base import _BaseCommunityDetector
 from recon_graphrag.graphdb._community_publication import (
     new_community_generation_token,
     replace_community_hierarchy,
     verify_neo4j_community_generation_constraint,
 )
-from recon_graphrag.graphdb.base import GraphStore
+from recon_graphrag.graphdb.cypher import escape_cypher_identifier
 from recon_graphrag.graphdb.store_base import QueryExecutor
 
-DEFAULT_GRAPH_NAME = "entity-graph"
 
-
-class CommunityDetector:
+class CommunityDetector(_BaseCommunityDetector):
     """Run Leiden community detection via Neo4j GDS on the entity graph.
 
     Detection requires the ``CommunityGeneration`` uniqueness constraint that
     ``create_indexes()`` creates. Detection fails closed without that exact
     constraint.
+
+    Steps:
+    1. Create a projection name unique to this invocation
+    2. Project the entity graph (undirected) into that projection
+    3. Run gds.leiden.stream with hierarchical levels on that projection
+    4. Build every community, membership, and parent row
+    5. In one transaction: publish this invocation's generation token,
+       replace existing communities for this graph_name, create Community
+       nodes for every Leiden level with that token, link entities at every
+       level, and build the PARENT_COMMUNITY hierarchy
+    6. Clean up only this invocation's GDS projection
+
+    Each invocation owns its projection, so concurrent invocations, including
+    calls on one detector instance, cannot share or drop each other's
+    projections. The projection name does not change the stored graph scope. A
+    creation or validation failure still cleans up the invocation's projection
+    without hiding the primary failure.
     """
-
-    def __init__(
-        self,
-        graph_store: GraphStore,
-        relationship_types: Optional[list[str]] = None,  # noqa: UP045 - public signature compatibility
-        max_levels: int = 3,
-        gamma: float = 1.0,
-        theta: float = 0.01,
-        tolerance: float = 1e-4,
-        graph_name: str = DEFAULT_GRAPH_NAME,
-        relationship_weight_property: Optional[str] = None,  # noqa: UP045 - public signature compatibility
-        random_seed: Optional[int] = 42,  # noqa: UP045 - public signature compatibility
-        entity_label: str = "__Entity__",
-        community_label: str = "Community",
-    ):
-        self.graph_store = graph_store
-        self.relationship_types = relationship_types
-        self.max_levels = max_levels
-        self.gamma = gamma
-        self.theta = theta
-        self.tolerance = tolerance
-        self.graph_name = graph_name
-        self.relationship_weight_property = relationship_weight_property
-        self.random_seed = random_seed
-        self.entity_label = entity_label
-        self.community_label = community_label
-
-        if self.max_levels < 1:
-            raise ValueError("max_levels must be >= 1")
-        if self.gamma <= 0:
-            raise ValueError("gamma must be > 0")
-        if self.theta <= 0:
-            raise ValueError("theta must be > 0")
-        if self.tolerance <= 0:
-            raise ValueError("tolerance must be > 0")
-
-    def detect(self) -> list[dict[str, Any]]:
-        """Run Leiden and create hierarchical Community nodes.
-
-        Steps:
-        1. Create a projection name unique to this invocation
-        2. Project the entity graph (undirected) into that projection
-        3. Run gds.leiden.stream with hierarchical levels on that projection
-        4. Build every community, membership, and parent row
-        5. In one transaction: publish this invocation's generation token,
-           replace existing communities for this graph_name, create Community
-           nodes for every Leiden level with that token, link entities at every
-           level, and build the PARENT_COMMUNITY hierarchy
-        6. Clean up only this invocation's GDS projection
-
-        Each invocation owns its projection, so concurrent invocations,
-        including calls on one detector instance, cannot share or drop each
-        other's projections. The projection name does not change the stored
-        graph scope. A creation or validation failure still cleans up the
-        invocation's projection without hiding the primary failure.
-
-        Existing communities survive any failure before the replacement
-        transaction commits. The invocation token is not returned here; use
-        ``_detect_with_generation`` when a caller needs it.
-
-        Returns list of {community_id, level, entity_count, child_community_count}.
-        """
-        stats, _ = self._detect_with_generation()
-        return stats
 
     def _detect_with_generation(self) -> tuple[list[dict[str, Any]], str]:
         """Run detection and return its stats with this invocation's token.
@@ -117,40 +69,14 @@ class CommunityDetector:
         """Return a projection name that belongs to one detection invocation."""
         return f"{self.graph_name}-{uuid4().hex}"
 
-    @staticmethod
-    def _escape_cypher_identifier(identifier: str) -> str:
-        """Escape labels, relationship types, and property names for Cypher."""
-        return "`" + identifier.replace("`", "``") + "`"
-
-    def _cleanup_communities(self, executor=None):
-        community_label = self._escape_cypher_identifier(self.community_label)
-        query = f"""
-        MATCH (c:{community_label} {{graph_name: $graph_name}})
-        DETACH DELETE c
-        """
-        (executor or self.graph_store).execute_query(
-            query, {"graph_name": self.graph_name}
-        )
-
     def _project_graph(self, projection_name: str):
-        entity_label = self._escape_cypher_identifier(self.entity_label)
-        count = self.graph_store.execute_query(
-            f"""
-            MATCH (e:{entity_label} {{graph_name: $graph_name}})
-            RETURN count(e) AS cnt
-            """,
-            {"graph_name": self.graph_name},
-        )
-        if not count or count[0]["cnt"] == 0:
-            raise RuntimeError(
-                f"No {self.entity_label} nodes found. "
-                "Run ingestion before community detection."
-            )
+        self._require_entity_nodes()
+        entity_label = escape_cypher_identifier(self.entity_label)
 
-        valid_types = self._get_valid_relationship_types()
+        valid_types = self._existing_relationship_types()
 
         if self.relationship_weight_property:
-            escaped_weight = self._escape_cypher_identifier(
+            escaped_weight = escape_cypher_identifier(
                 self.relationship_weight_property
             )
             # A native map literal keeps weighted projections free of APOC.
@@ -193,34 +119,6 @@ class CommunityDetector:
                 "GDS projection was created with zero relationships. "
                 "Community detection needs entity-to-entity relationships."
             )
-
-    def _get_valid_relationship_types(self) -> list[str]:
-        entity_label = self._escape_cypher_identifier(self.entity_label)
-        existing = self.graph_store.execute_query(
-            f"""
-            MATCH (:{entity_label} {{graph_name: $graph_name}})-[r]-(:{entity_label} {{graph_name: $graph_name}})
-            WHERE r.graph_name = $graph_name
-            RETURN DISTINCT type(r) AS t
-            """,
-            {"graph_name": self.graph_name},
-        )
-        existing_types = {r["t"] for r in existing}
-
-        if self.relationship_types is None:
-            excluded_types = {"IN_COMMUNITY", "PARENT_COMMUNITY"}
-            valid_types = sorted(existing_types - excluded_types)
-        else:
-            valid_types = [rt for rt in self.relationship_types if rt in existing_types]
-
-        if not valid_types:
-            requested = self.relationship_types if self.relationship_types is not None else "AUTO"
-            raise RuntimeError(
-                f"No valid entity-to-entity relationship types found. "
-                f"Requested: {requested}. "
-                f"Existing entity-to-entity relationship types: {sorted(existing_types)}"
-            )
-
-        return valid_types
 
     def _drop_projection(self, projection_name: str):
         self.graph_store.execute_query(
@@ -375,8 +273,8 @@ class CommunityDetector:
     def _write_entity_memberships(
         self, rows: list[dict[str, Any]], executor, generation: str
     ):
-        entity_label = self._escape_cypher_identifier(self.entity_label)
-        community_label = self._escape_cypher_identifier(self.community_label)
+        entity_label = escape_cypher_identifier(self.entity_label)
+        community_label = escape_cypher_identifier(self.community_label)
         query = f"""
         UNWIND $rows AS row
         MATCH (e:{entity_label})
@@ -406,7 +304,7 @@ class CommunityDetector:
         if not parent_edges:
             return
 
-        community_label = self._escape_cypher_identifier(self.community_label)
+        community_label = escape_cypher_identifier(self.community_label)
         rows = [
             {
                 "child_id": child_id,
@@ -437,8 +335,8 @@ class CommunityDetector:
         )
 
     def _get_community_stats(self, executor=None) -> list[dict[str, Any]]:
-        entity_label = self._escape_cypher_identifier(self.entity_label)
-        community_label = self._escape_cypher_identifier(self.community_label)
+        entity_label = escape_cypher_identifier(self.entity_label)
+        community_label = escape_cypher_identifier(self.community_label)
         query = f"""
         MATCH (c:{community_label} {{graph_name: $graph_name}})
         OPTIONAL MATCH (c)<-[:IN_COMMUNITY]-(e:{entity_label})

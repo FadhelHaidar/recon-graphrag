@@ -339,15 +339,19 @@ class GraphDocumentAssembler:
                         if extracted_claim.object_entity_id
                         else None
                     )
+                    subject_id = _build_entity_uuid(graph_name, subject_key)
+                    object_id = (
+                        _build_entity_uuid(graph_name, object_key)
+                        if object_key
+                        else None
+                    )
                     claim_id = _build_claim_id(
-                        document_id, chunk.id, extracted_claim,
-                        _build_entity_uuid(graph_name, subject_key),
-                        _build_entity_uuid(graph_name, object_key) if object_key else None,
+                        document_id, chunk.id, extracted_claim, subject_id, object_id,
                     )
                     claim_records.append(
                         ClaimRecord(
                             id=claim_id,
-                            entity_id=_build_entity_uuid(graph_name, subject_key),
+                            entity_id=subject_id,
                             claim_type=extracted_claim.claim_type,
                             description=extracted_claim.description,
                             source=_build_source_ref(document_id, chunk, metadata),
@@ -355,11 +359,7 @@ class GraphDocumentAssembler:
                             graph_name=graph_name,
                             start_date=extracted_claim.start_date,
                             end_date=extracted_claim.end_date,
-                            object_entity_id=(
-                                _build_entity_uuid(graph_name, object_key)
-                                if object_key
-                                else None
-                            ),
+                            object_entity_id=object_id,
                             source_text=extracted_claim.source_text or chunk.text[:300],
                             text_unit_id=extracted_claim.text_unit_id or chunk.id,
                         )

@@ -84,6 +84,20 @@ class PackedCommunityContext:
     included_claim_ids: list[str] | None = None
 
 
+def _format_entity_line(entity: EntityContext) -> str:
+    """Format one entity line consistently across full and packed contexts."""
+    label = entity.labels[0] if entity.labels else "Entity"
+    return f"- [{label}] {entity.name}: {entity.description}"
+
+
+def _format_edge_line(edge: EdgeContext) -> str:
+    """Format one edge line consistently across full and packed contexts."""
+    rel_line = f"  {edge.source.name} --[{edge.relationship_type}]--> {edge.target.name}"
+    if edge.description:
+        rel_line += f": {edge.description}"
+    return rel_line
+
+
 def _render_claim_line(claim: ClaimContext) -> str:
     """Format one claim line consistently for full and packed contexts."""
     parts = [f"status={claim.status}"]
@@ -108,29 +122,16 @@ def render_community_context(context: CommunityContext) -> str:
     seen_entities: set[str] = set()
 
     for edge in context.edges:
-        # Source entity
-        if edge.source.id not in seen_entities:
-            label = edge.source.labels[0] if edge.source.labels else "Entity"
-            lines.append(f"- [{label}] {edge.source.name}: {edge.source.description}")
-            seen_entities.add(edge.source.id)
-
-        # Target entity
-        if edge.target.id not in seen_entities:
-            label = edge.target.labels[0] if edge.target.labels else "Entity"
-            lines.append(f"- [{label}] {edge.target.name}: {edge.target.description}")
-            seen_entities.add(edge.target.id)
-
-        # Relationship
-        rel_line = f"  {edge.source.name} --[{edge.relationship_type}]--> {edge.target.name}"
-        if edge.description:
-            rel_line += f": {edge.description}"
-        lines.append(rel_line)
+        for endpoint in (edge.source, edge.target):
+            if endpoint.id not in seen_entities:
+                lines.append(_format_entity_line(endpoint))
+                seen_entities.add(endpoint.id)
+        lines.append(_format_edge_line(edge))
 
     # Add isolated entities (no edges)
     for entity in context.entities:
         if entity.id not in seen_entities:
-            label = entity.labels[0] if entity.labels else "Entity"
-            lines.append(f"- [{label}] {entity.name}: {entity.description}")
+            lines.append(_format_entity_line(entity))
             seen_entities.add(entity.id)
 
     # Add claims
@@ -164,6 +165,14 @@ def pack_community_context(
         PackedCommunityContext with rendered text and telemetry.
     """
     counter = counter or ApproximateTokenCounter()
+    token_cache: dict[str, int] = {}
+
+    def _count(text: str) -> int:
+        cached = token_cache.get(text)
+        if cached is None:
+            cached = counter.count(text)
+            token_cache[text] = cached
+        return cached
 
     if max_tokens <= 0:
         return PackedCommunityContext(
@@ -190,25 +199,14 @@ def pack_community_context(
 
     for edge in context.edges:
         unit_lines: list[str] = []
-
-        # Source entity (only if not seen)
         if edge.source.id not in seen_entities:
-            label = edge.source.labels[0] if edge.source.labels else "Entity"
-            unit_lines.append(f"- [{label}] {edge.source.name}: {edge.source.description}")
-
-        # Target entity (only if not seen)
+            unit_lines.append(_format_entity_line(edge.source))
         if edge.target.id not in seen_entities:
-            label = edge.target.labels[0] if edge.target.labels else "Entity"
-            unit_lines.append(f"- [{label}] {edge.target.name}: {edge.target.description}")
-
-        # Relationship
-        rel_line = f"  {edge.source.name} --[{edge.relationship_type}]--> {edge.target.name}"
-        if edge.description:
-            rel_line += f": {edge.description}"
-        unit_lines.append(rel_line)
+            unit_lines.append(_format_entity_line(edge.target))
+        unit_lines.append(_format_edge_line(edge))
 
         unit_text = "\n".join(unit_lines)
-        unit_tokens = counter.count(unit_text)
+        unit_tokens = _count(unit_text)
 
         if used_tokens + unit_tokens <= max_tokens:
             lines.append(unit_text)
@@ -217,10 +215,8 @@ def pack_community_context(
             seen_entities.add(edge.target.id)
             included_edges += 1
         else:
-            # Stop at the first edge that doesn't fit so included_edges stays a
-            # true prefix of the ranked list. build_packed_reference_ids rebuilds
-            # the allowlist as edges[:included_edges]; a keep-trying fill would
-            # desync the two and drop valid findings that cite a shown edge.
+            # Stop at the first non-fitting edge so included_edges stays a prefix
+            # of the ranked list for build_packed_reference_ids.
             truncated = True
             break
 
@@ -230,9 +226,8 @@ def pack_community_context(
     for entity in context.entities:
         if entity.id in seen_entities:
             continue
-        label = entity.labels[0] if entity.labels else "Entity"
-        entity_line = f"- [{label}] {entity.name}: {entity.description}"
-        entity_tokens = counter.count(entity_line)
+        entity_line = _format_entity_line(entity)
+        entity_tokens = _count(entity_line)
 
         if used_tokens + entity_tokens <= max_tokens:
             lines.append(entity_line)
@@ -256,7 +251,7 @@ def pack_community_context(
                 unit_text = prefix + claim_line
             else:
                 unit_text = claim_line
-            unit_tokens = counter.count(unit_text)
+            unit_tokens = _count(unit_text)
             if used_tokens + unit_tokens <= max_tokens:
                 if not claims_header_added:
                     if lines:
@@ -453,36 +448,51 @@ def enrich_context_with_claims(
     )
 
 
+def _collect_edge_entity_ids(
+    edges: list[EdgeContext], seen_entities: set[str]
+) -> list[str]:
+    ids: list[str] = []
+    for edge in edges:
+        for endpoint in (edge.source, edge.target):
+            if endpoint.id not in seen_entities:
+                ids.append(endpoint.id)
+                seen_entities.add(endpoint.id)
+    return ids
+
+
+def _collect_rel_keys(edges: list[EdgeContext]) -> list[str]:
+    return [
+        f"{edge.source.id}:{edge.relationship_type}:{edge.target.id}"
+        for edge in edges
+    ]
+
+
+def _collect_isolated_entity_ids(
+    entities: list[EntityContext],
+    seen_entities: set[str],
+    limit: int | None = None,
+) -> list[str]:
+    ids: list[str] = []
+    for entity in entities:
+        if entity.id in seen_entities:
+            continue
+        if limit is not None and len(ids) >= limit:
+            break
+        ids.append(entity.id)
+        seen_entities.add(entity.id)
+    return ids
+
+
 def build_reference_ids(context: CommunityContext) -> list[str]:
     """Build the reference ID allowlist from a CommunityContext.
 
     Returns entity IDs, relationship keys (source:type:target), and claim IDs.
     """
-    ids: list[str] = []
-
-    # Entity IDs
     seen_entities: set[str] = set()
-    for edge in context.edges:
-        if edge.source.id not in seen_entities:
-            ids.append(edge.source.id)
-            seen_entities.add(edge.source.id)
-        if edge.target.id not in seen_entities:
-            ids.append(edge.target.id)
-            seen_entities.add(edge.target.id)
-    for entity in context.entities:
-        if entity.id not in seen_entities:
-            ids.append(entity.id)
-            seen_entities.add(entity.id)
-
-    # Relationship keys
-    for edge in context.edges:
-        rel_key = f"{edge.source.id}:{edge.relationship_type}:{edge.target.id}"
-        ids.append(rel_key)
-
-    # Claim IDs
-    for claim in context.claims:
-        ids.append(claim.id)
-
+    ids = _collect_edge_entity_ids(context.edges, seen_entities)
+    ids.extend(_collect_isolated_entity_ids(context.entities, seen_entities))
+    ids.extend(_collect_rel_keys(context.edges))
+    ids.extend(claim.id for claim in context.claims)
     return ids
 
 
@@ -495,40 +505,21 @@ def build_packed_reference_ids(
     Includes only entities and relationships that were actually included
     in the packed context, respecting the same deduplication as the packer.
     """
-    ids: list[str] = []
     seen_entities: set[str] = set()
-
-    # Only iterate over edges that were included in the packed result
-    for edge in context.edges[:packed.included_edges]:
-        if edge.source.id not in seen_entities:
-            ids.append(edge.source.id)
-            seen_entities.add(edge.source.id)
-        if edge.target.id not in seen_entities:
-            ids.append(edge.target.id)
-            seen_entities.add(edge.target.id)
-
-    # Relationship keys for included edges
-    for edge in context.edges[:packed.included_edges]:
-        rel_key = f"{edge.source.id}:{edge.relationship_type}:{edge.target.id}"
-        ids.append(rel_key)
-
-    # Isolated entities that were included
-    included_entity_count = 0
-    for entity in context.entities:
-        if entity.id in seen_entities:
-            continue
-        if included_entity_count >= packed.included_entities:
-            break
-        ids.append(entity.id)
-        seen_entities.add(entity.id)
-        included_entity_count += 1
-
-    # Claims that were actually packed into the rendered context.
+    included_edges = context.edges[:packed.included_edges]
+    ids = _collect_edge_entity_ids(included_edges, seen_entities)
+    ids.extend(_collect_rel_keys(included_edges))
+    ids.extend(
+        _collect_isolated_entity_ids(
+            context.entities, seen_entities, limit=packed.included_entities
+        )
+    )
     if packed.included_claim_ids is not None:
         ids.extend(packed.included_claim_ids)
     elif seen_entities:
-        for claim in context.claims:
-            if claim.entity_id in seen_entities:
-                ids.append(claim.id)
-
+        ids.extend(
+            claim.id
+            for claim in context.claims
+            if claim.entity_id in seen_entities
+        )
     return ids

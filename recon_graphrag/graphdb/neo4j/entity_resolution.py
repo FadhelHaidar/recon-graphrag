@@ -2,37 +2,29 @@
 
 from __future__ import annotations
 
-import logging
 import time
-from collections.abc import Callable
-from contextlib import AbstractContextManager
-from typing import cast
 
-from recon_graphrag.entity_text import entity_domain_type
 from recon_graphrag.graphdb._provenance import (
     build_uid,
-    preflight_merge_ownership,
     raw_descriptions,
 )
+from recon_graphrag.graphdb.cypher import escape_cypher_identifier
 from recon_graphrag.graphdb.entity_resolution import (
     BaseEntityResolver,
     _EntityRecord,
     _first_property_value,
     _normalize_name,
 )
-from recon_graphrag.graphdb.cypher import escape_cypher_identifier
-from recon_graphrag.graphdb.store_base import (
-    WRITE_RETRY_ATTEMPTS as _MERGE_RETRY_ATTEMPTS,
-    WRITE_RETRY_DELAY_SECONDS as _MERGE_RETRY_DELAY_SECONDS,
-    QueryExecutor,
-    is_retryable_write_error as _is_retryable_write_error,
-)
+from recon_graphrag.graphdb.store_base import QueryExecutor
 
-logger = logging.getLogger(__name__)
 _STRUCTURAL_REL_TYPES = ("FROM_CHUNK", "SUBJECT_OF", "IN_COMMUNITY")
 
 
 class _Neo4jEntityResolver(BaseEntityResolver):
+    _node_id_fn = "elementId"
+    _default_node_id = ""
+    _merge_log_prefix = "Neo4j merge group"
+
     def _preflight(self, *, dry_run: bool) -> dict | None:
         if dry_run:
             return None
@@ -50,96 +42,13 @@ class _Neo4jEntityResolver(BaseEntityResolver):
             }
         return None
 
-    def _load_entities(
-        self, graph_name: str, resolve_property: str
-    ) -> list[_EntityRecord]:
-        prop = escape_cypher_identifier(resolve_property)
-        rows = self.graph_store.execute_query(
-            f"""
-            MATCH (e:__Entity__)
-            WHERE e.graph_name = $graph_name
-              AND e.{prop} IS NOT NULL
-            RETURN
-              elementId(e) AS node_id,
-              e.id AS entity_id,
-              e.graph_name AS graph_name,
-              e.{prop} AS resolve_value,
-              labels(e) AS labels,
-              properties(e) AS properties
-            """,
-            {"graph_name": graph_name},
-        )
-
-        entities = []
-        for row in rows:
-            labels = row.get("labels", [])
-            domain_label = entity_domain_type(
-                labels=labels, entity_type=row.get("properties", {}).get("type"),
-                fallback="__Entity__",
-            )
-            resolve_value = row.get("resolve_value", "")
-            entities.append(
-                _EntityRecord(
-                    node_id=row.get("node_id", ""),
-                    entity_id=row.get("entity_id", ""),
-                    graph_name=row.get("graph_name", ""),
-                    domain_label=domain_label,
-                    resolve_value=resolve_value,
-                    normalized_value=_normalize_name(resolve_value),
-                    properties=row.get("properties", {}),
-                )
-            )
-        return entities
-
-    def _merge_groups(
-        self, groups: list[list[_EntityRecord]], resolve_property: str
-    ) -> int:
-        if not groups:
-            return 0
-        transaction = getattr(self.graph_store, "_transaction", None)
-        if not callable(transaction):
-            raise RuntimeError(  # noqa: TRY004 - missing store capability
-                "Entity merging requires a store with _transaction() support; "
-                "no nodes were merged."
-            )
-
-        begin = cast(Callable[[], AbstractContextManager[QueryExecutor]], transaction)
-        preflight_merge_ownership(self.graph_store, groups, "elementId")
-        merged_nodes = 0
-        for group in groups:
-            merged = self._merge_group_with_retry(group, resolve_property, begin)
-            if merged:
-                merged_nodes += len(group)
-        return merged_nodes
-
-    def _merge_group_with_retry(
+    def _merge_group_in_tx(
         self,
         group: list[_EntityRecord],
         resolve_property: str,
-        begin: Callable[[], AbstractContextManager[QueryExecutor]],
+        executor: QueryExecutor,
     ) -> bool:
-        for attempt in range(1, _MERGE_RETRY_ATTEMPTS + 1):
-            try:
-                with begin() as executor:
-                    return self._merge_group(group, resolve_property, executor)
-            except Exception as error:
-                if (
-                    not _is_retryable_write_error(error)
-                    or attempt == _MERGE_RETRY_ATTEMPTS
-                ):
-                    raise
-                logger.warning(
-                    "Neo4j merge group rolled back: graph_name=%s "
-                    "canonical_entity_id=%s attempt=%s/%s error=%s: %s",
-                    group[0].graph_name if group else "",
-                    group[0].entity_id if group else "",
-                    attempt,
-                    _MERGE_RETRY_ATTEMPTS,
-                    type(error).__name__,
-                    error,
-                )
-                time.sleep(_MERGE_RETRY_DELAY_SECONDS * attempt)
-        raise AssertionError("unreachable: retry loop exhausted without raising")
+        return self._merge_group(group, resolve_property, executor)
 
     def _merge_group(
         self,

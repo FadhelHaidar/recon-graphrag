@@ -11,8 +11,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, cast
 
-from tqdm.asyncio import tqdm_asyncio
-
+from recon_graphrag.embeddings._runner import embed_texts_concurrently
 from recon_graphrag.embeddings.base import BaseEmbedder
 from recon_graphrag.entity_text import embedder_fingerprint
 from recon_graphrag.graphdb.base import GraphStore
@@ -164,7 +163,6 @@ class CommunityReportEmbedder:
         reaches a guarded write because every write uses the row snapshot.
         """
         total = 0
-        semaphore = asyncio.Semaphore(self.concurrency)
         attempted: set[tuple[str, int]] = set()
         last_batch_keys: frozenset | None = None
         guarded = self._supports_guarded_operations()
@@ -191,39 +189,52 @@ class CommunityReportEmbedder:
 
             if not batch:
                 if reports:
-                    logger.warning(
-                        "stopping: %s community reports could not be embedded "
-                        "(no progress); leaving them unembedded",
-                        len(reports),
-                    )
+                    self._warn_no_progress(len(reports))
                 break
 
             # The store sees every attempted key before LIMIT. The client
             # filter above also protects stores that ignore exclusions.
             batch_key_set = frozenset(batch_keys)
             if batch_key_set == last_batch_keys:
-                logger.warning(
-                    "stopping: %s community reports could not be embedded "
-                    "(no progress); leaving them unembedded",
-                    len(batch),
-                )
+                self._warn_no_progress(len(batch))
                 break
             last_batch_keys = batch_key_set
             attempted.update(batch_keys)
 
-            results = await tqdm_asyncio.gather(
-                *[self._embed_snapshot(snapshot, semaphore) for snapshot in batch],
-                desc="Embedding reports",
-                disable=None,
-            )
-
             embedded: list[_EmbeddedReport] = []
             failed: list[_FailedReport] = []
-            for result in results:
-                if isinstance(result, _EmbeddedReport):
-                    embedded.append(result)
+            embeddable: list[_ReportSnapshot] = []
+            for snapshot in batch:
+                if not snapshot.text:
+                    # Do not spend a provider call on blank text. Record the
+                    # failure so the report stays visible and can be retried.
+                    failed.append(
+                        _FailedReport(
+                            snapshot,
+                            ValueError("community report has no embeddable text"),
+                        )
+                    )
                 else:
-                    failed.append(result)
+                    embeddable.append(snapshot)
+
+            outcomes = await embed_texts_concurrently(
+                self.embedder,
+                [snapshot.text for snapshot in embeddable],
+                concurrency=self.concurrency,
+                desc="Embedding reports",
+            )
+            for snapshot, outcome in zip(embeddable, outcomes, strict=True):
+                if isinstance(outcome, Exception):
+                    failed.append(_FailedReport(snapshot, outcome))
+                elif not outcome:
+                    failed.append(
+                        _FailedReport(
+                            snapshot,
+                            ValueError("embedder returned an empty vector"),
+                        )
+                    )
+                else:
+                    embedded.append(_EmbeddedReport(snapshot, list(outcome)))
 
             # Save confirmed successes before diagnostics. A diagnostic write
             # must never discard vectors that the provider already produced.
@@ -258,6 +269,14 @@ class CommunityReportEmbedder:
         )
         self._unguarded_warning_logged = True
 
+    def _warn_no_progress(self, count: int) -> None:
+        """Report rows a pass could not advance, then stop."""
+        logger.warning(
+            "stopping: %s community reports could not be embedded "
+            "(no progress); leaving them unembedded",
+            count,
+        )
+
     def _select_reports(
         self,
         graph_name: str,
@@ -283,27 +302,6 @@ class CommunityReportEmbedder:
             ],
             expected_generation=expected_generation,
         )
-
-    async def _embed_snapshot(
-        self,
-        snapshot: _ReportSnapshot,
-        semaphore: asyncio.Semaphore,
-    ) -> _EmbeddedReport | _FailedReport:
-        if not snapshot.text:
-            # Do not spend a provider call on blank text. Record the failure so
-            # the report stays visible and can be fixed and retried later.
-            return _FailedReport(
-                snapshot,
-                ValueError("community report has no embeddable text"),
-            )
-        async with semaphore:
-            try:
-                embedding = await self.embedder.async_embed_query(snapshot.text)
-                if not embedding:
-                    raise ValueError("embedder returned an empty vector")
-                return _EmbeddedReport(snapshot, list(embedding))
-            except Exception as error:
-                return _FailedReport(snapshot, error)
 
     def _store_successes(
         self,
@@ -351,15 +349,42 @@ class CommunityReportEmbedder:
         *,
         guarded: bool,
     ) -> None:
+        if not failed:
+            return
         store = cast(Any, self.graph_store)
+        for failure in failed:
+            logger.warning(
+                "error embedding community report '%s': %s",
+                failure.snapshot.id,
+                str(failure.error),
+            )
+
+        batch_mark = getattr(
+            store, "_mark_community_report_embeddings_failed_guarded", None
+        )
+        if guarded and len(failed) > 1 and callable(batch_mark):
+            pairs = [
+                {**failure.snapshot.failure_pair(), "error": str(failure.error)[:1000]}
+                for failure in failed
+            ]
+            try:
+                accepted_count = int(batch_mark(graph_name, pairs))
+                if accepted_count < len(pairs):
+                    logger.debug(
+                        "stored %s of %s embedding failure markers; stale markers rejected",
+                        accepted_count,
+                        len(pairs),
+                    )
+                return
+            except Exception as mark_error:
+                logger.warning(
+                    "batch error recording community report embedding failures: %s",
+                    mark_error,
+                )
+
         for failure in failed:
             snapshot = failure.snapshot
             error = str(failure.error)
-            logger.warning(
-                "error embedding community report '%s': %s",
-                snapshot.id,
-                error,
-            )
             try:
                 if guarded:
                     accepted = store._mark_community_report_embedding_failed_guarded(

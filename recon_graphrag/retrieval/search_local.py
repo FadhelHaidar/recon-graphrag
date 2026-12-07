@@ -26,6 +26,10 @@ from recon_graphrag.observability import (
     track_usage,
     usage_snapshot,
 )
+from recon_graphrag.retrieval._common import (
+    build_hybrid_retriever,
+    build_retrieval_params,
+)
 from recon_graphrag.retrieval.citations import (
     format_citation_metadata,
     resolve_chunk_citations,
@@ -91,19 +95,17 @@ class LocalSearchRetriever:
         A query vector selects relevance-ranked source chunks. Without a vector,
         source chunks retain chunk-ID order. Caller parameters override defaults.
         """
-        params: dict[str, Any] = {
-            "rel_limit": self.top_k_relationships,
-            "source_limit": self.top_k_sources,
-        }
-        if query_vector:
-            params["query_vector"] = query_vector
-        params.update(query_params or {})
-        return params
+        return build_retrieval_params(
+            self.top_k_relationships,
+            self.top_k_sources,
+            query_params,
+            query_vector,
+        )
 
     def _build_retriever(self) -> HybridEntityRetriever:
-        return HybridEntityRetriever(
-            graph_store=self.graph_store,
-            embedder=self.embedder,
+        return build_hybrid_retriever(
+            self.graph_store,
+            self.embedder,
             vector_index_name=self.vector_index_name,
             fulltext_index_name=self.fulltext_index_name,
             retrieval_query=self.retrieval_query,
@@ -197,10 +199,11 @@ class LocalSearchRetriever:
                 len(citations),
                 int((time.monotonic() - start) * 1000),
             )
-            context = self._format_context(
+            context = _format_entity_context(
                 retriever_result,
                 citations=citations if synthesize_citation_metadata else None,
                 citation_metadata_keys=synthesis_metadata_keys,
+                top_k_relationships=self.top_k_relationships,
             )
             graph = (
                 await self._graph_evidence(retriever_result=retriever_result)
@@ -368,21 +371,6 @@ class LocalSearchRetriever:
             citations=mixed.citations,
             metadata={**metadata, **({"citation_warnings": mixed.citation_warnings} if mixed.citation_warnings else {})},
             graph=graph,
-        )
-
-    def _format_context(
-        self,
-        retriever_result,
-        *,
-        citations: list[Citation] | None = None,
-        citation_metadata_keys: list[str] | None = None,
-    ) -> str:
-        """Format retriever results into a context string for the LLM."""
-        return _format_entity_context(
-            retriever_result,
-            citations=citations,
-            citation_metadata_keys=citation_metadata_keys,
-            top_k_relationships=self.top_k_relationships,
         )
 
     def _resolve_citations(self, retriever_result):

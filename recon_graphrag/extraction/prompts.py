@@ -4,6 +4,30 @@ from recon_graphrag.extraction.schema import GraphSchema
 from recon_graphrag.extraction.types import GraphExtraction
 from recon_graphrag.utils.templates import format_template, has_placeholder
 
+_JSON_FORMAT_SECTION = """JSON format:
+{
+  "nodes": [
+    {
+      "id": "person:example",
+      "label": "Person",
+      "properties": {
+        "name": "Example"
+      }
+    }
+  ],
+  "relationships": [
+    {
+      "source_id": "person:example",
+      "target_id": "movie:example",
+      "type": "ACTED_IN",
+      "properties": {
+        "description": "The text states that Example acted in Example.",
+        "weight": 1.0
+      }
+    }
+  ]
+}"""
+
 
 class SchemaPromptBuilder:
     """Build prompts for graph extraction, gleaning, and description summarization.
@@ -155,29 +179,7 @@ Use only the provided observations. Return plain text only, with no JSON or mark
     for a normal explicit relationship, higher values for unusually strong
     or repeatedly supported relationships, and lower positive values for weak
     but explicit relationships.""",
-            """JSON format:
-{
-  "nodes": [
-    {
-      "id": "person:example",
-      "label": "Person",
-      "properties": {
-        "name": "Example"
-      }
-    }
-  ],
-  "relationships": [
-    {
-      "source_id": "person:example",
-      "target_id": "movie:example",
-      "type": "ACTED_IN",
-      "properties": {
-        "description": "The text states that Example acted in Example.",
-        "weight": 1.0
-      }
-    }
-  ]
-}""",
+            _JSON_FORMAT_SECTION,
         ]
         if not has_text:
             parts.append(f"Text:\n{text}")
@@ -259,29 +261,7 @@ Extract ONLY the missing entities and relationships."""
 3. Every relationship endpoint must refer to a node (new or already extracted).
 4. Return valid JSON only. Do not include markdown.
 5. If there are no missing items, return {"nodes": [], "relationships": []}.""")
-        parts.append("""JSON format:
-{
-  "nodes": [
-    {
-      "id": "person:example",
-      "label": "Person",
-      "properties": {
-        "name": "Example"
-      }
-    }
-  ],
-  "relationships": [
-    {
-      "source_id": "person:example",
-      "target_id": "movie:example",
-      "type": "ACTED_IN",
-      "properties": {
-        "description": "The text states that Example acted in Example.",
-        "weight": 1.0
-      }
-    }
-  ]
-}""")
+        parts.append(_JSON_FORMAT_SECTION)
         if not has_text:
             parts.append(f"Text:\n{text}")
 

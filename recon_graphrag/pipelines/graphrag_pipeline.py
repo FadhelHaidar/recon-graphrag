@@ -10,10 +10,8 @@ Run CommunityPipeline separately for community detection and reports.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
-import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -32,82 +30,45 @@ from recon_graphrag.extraction.description_summarizer import DescriptionSummariz
 from recon_graphrag.extraction.extractor import LLMGraphExtractor
 from recon_graphrag.extraction.parser import _ExtractionValidationError
 from recon_graphrag.extraction.prompts import SchemaPromptBuilder
-from recon_graphrag.extraction.schema import GraphSchema, NodeType
+from recon_graphrag.extraction.schema import GraphSchema
 from recon_graphrag.extraction.structured import (
     RowMapping,
     _open_excel_worksheet,
     iter_csv,
     iter_sql,
-    row_text,
     rows_to_chunks_and_extractions,
 )
-from recon_graphrag.extraction.types import (
-    ExtractedClaim,
-    ExtractedRelationship,
-    GraphExtraction,
-)
+from recon_graphrag.extraction.types import ExtractedClaim, GraphExtraction
 from recon_graphrag.extraction.validator import SchemaValidator
 from recon_graphrag.graphdb.base import GraphStore, GraphWriter
 from recon_graphrag.llm.base import BaseLLM
-from recon_graphrag.observability import (
-    UsageTrackingLLM,
-    render_usage_table,
-    run_scope,
-    track_usage,
-    usage_delta,
-    usage_snapshot,
+from recon_graphrag.observability import run_scope, track_usage, usage_snapshot
+from recon_graphrag.pipelines._pipeline_helpers import (  # noqa: F401
+    _FileMetadata,
+    attach_document_usage,
+    build_assembly_schema,
+    extraction_diagnostic as _extraction_diagnostic,
+    file_document_id,
+    file_metadata,
+    forget_document_usage,
+    format_chunk_validation_error,
+    format_finalize_summary,
+    graph_store_name,
+    hash_rows,
+    hash_text,
+    identity_properties,
+    link_extracted_nodes_to_anchors,
+    make_document_id,
+    make_document_id_from_hash,
+    require_concurrency,
+    require_schema,
+    validate_document_envelopes,
 )
 from recon_graphrag.utils.tokens import TiktokenTokenCounter, TokenCounter
 
 logger = logging.getLogger(__name__)
 # Default tiktoken encoding for token-based chunking (not a secret).
 _DEFAULT_CHUNK_ENCODING = "cl100k_base"
-
-
-class _FileMetadata(dict):
-    """Carry a file wrapper's default document ID outside the metadata mapping."""
-
-    def __init__(self, metadata: dict, document_id: str) -> None:
-        super().__init__(metadata)
-        self.default_document_id = document_id
-
-
-def _extraction_diagnostic(error: Exception) -> str:
-    # Only fixed labels and numeric status are public; messages, bodies, URLs,
-    # custom class names and response objects can contain source text or secrets.
-    name = type(error).__name__
-    known_types = {
-        "Exception", "RuntimeError", "ValueError", "TypeError", "KeyError",
-        "JSONDecodeError", "TimeoutError", "ConnectionError", "APIError",
-        "APIStatusError", "APIConnectionError", "APITimeoutError",
-        "AuthenticationError", "PermissionDeniedError", "RateLimitError",
-        "BadRequestError", "NotFoundError", "UnprocessableEntityError",
-        "InternalServerError", "OpenAICompatibleProviderError",
-    }
-    name = name if name in known_types else "Exception"
-    # Do not evaluate provider status/response properties or coerce values.
-    status = vars(error).get("status_code")
-    status = status if type(status) is int and 400 <= status <= 599 else None
-    if status in (401, 403) or name in {"AuthenticationError", "PermissionDeniedError"}:
-        hint = "Check provider credentials and model access."
-    elif status == 429 or name == "RateLimitError":
-        hint = "Check provider quota/rate limits; reduce extraction_concurrency or retry later."
-    elif (status is not None and status >= 500) or name == "InternalServerError":
-        hint = "Provider service error; retry later or check provider availability."
-    elif status is not None:
-        hint = "Check provider model, request limits and configuration."
-    elif name in {"TimeoutError", "APITimeoutError", "ConnectionError", "APIConnectionError"}:
-        hint = "Check provider connectivity/timeouts; reduce extraction_concurrency or retry later."
-    elif name == "OpenAICompatibleProviderError":
-        hint = "Provider returned an error payload; check provider availability and configuration."
-    elif name == "JSONDecodeError":
-        hint = "Check extraction schema, prompt templates and structured-output support."
-    elif name in {"ValueError", "TypeError", "KeyError"}:
-        hint = "Check provider response format, extraction schema and prompt compatibility."
-    else:
-        hint = "Check provider configuration and extraction schema/prompt compatibility."
-    status_context = f" status={status}" if status is not None else ""
-    return f"exception={name}{status_context}; {hint}"
 
 
 class GraphBuilderPipeline:
@@ -118,6 +79,17 @@ class GraphBuilderPipeline:
     to every build method. Per-ingest knobs (schema, extraction concurrency,
     gleanings, chunking, mappings) are parameters of the build methods.
     """
+
+    _require_schema = staticmethod(require_schema)
+    _require_concurrency = staticmethod(require_concurrency)
+    _identity_properties = staticmethod(identity_properties)
+    _hash_rows = staticmethod(hash_rows)
+    _validate_document_envelopes = staticmethod(validate_document_envelopes)
+    _hash_text = staticmethod(hash_text)
+    _make_document_id_from_hash = staticmethod(make_document_id_from_hash)
+    _file_document_id = staticmethod(file_document_id)
+    _file_metadata = staticmethod(file_metadata)
+    _make_document_id = staticmethod(make_document_id)
 
     def __init__(
         self,
@@ -170,9 +142,7 @@ class GraphBuilderPipeline:
         self.entity_resolution_context_mode = entity_resolution_context_mode
         self.allow_ai_auto_merge = allow_ai_auto_merge
         self.embed_entity_nodes = embed_entities
-        # Off by default: chunk vectors cost one embedding call per chunk and
-        # only enable relevance-ranked source selection, which degrades to the
-        # previous chunk-id order when vectors are absent.
+        # Off by default: chunk vectors only enable relevance-ranked selection.
         self.embed_chunk_nodes = embed_chunks
         self.summarize_descriptions = summarize_descriptions
         self.summarization_concurrency = summarization_concurrency
@@ -180,7 +150,6 @@ class GraphBuilderPipeline:
         self.fail_on_resolution_error = fail_on_resolution_error
         self.fail_on_embedding_error = fail_on_embedding_error
 
-        # All-None strings produce the default prompts unchanged.
         self.prompt_builder = SchemaPromptBuilder(
             extraction_prompt=extraction_prompt,
             assessment_prompt=assessment_prompt,
@@ -333,17 +302,12 @@ class GraphBuilderPipeline:
         with run_scope() as batch_scope:
             batch_abort = asyncio.Event()
 
-            # Extract + write each document concurrently. Whole-graph finalization
-            # (resolution, summarization, embedding) runs once afterward instead of
-            # once per document, which would rescan the whole graph N times and race
-            # when document_concurrency > 1.
             async def _build_one(envelope: dict) -> dict | None:
                 if batch_abort.is_set():
                     return None
                 try:
                     return await _ingest_one(envelope)
                 except BaseException:
-                    # Nested extraction also closes this gate before draining.
                     batch_abort.set()
                     raise
 
@@ -358,48 +322,25 @@ class GraphBuilderPipeline:
                     with run_scope(run_id=doc_run_id):
                         if "text" in envelope:
                             result = await self._ingest_text(
-                                text=envelope["text"],
-                                metadata=metadata,
-                                schema=schema,
-                                extraction_concurrency=extraction_concurrency,
-                                max_gleanings=max_gleanings,
-                                extract_claims=extract_claims,
-                                chunk_size=chunk_size,
-                                chunk_overlap=chunk_overlap,
-                                chunk_unit=chunk_unit,
-                                token_counter=token_counter,
-                                token_encoding=token_encoding,
-                                finalize=False,
-                                batch_abort=batch_abort,
+                                text=envelope["text"], metadata=metadata, schema=schema,
+                                extraction_concurrency=extraction_concurrency, max_gleanings=max_gleanings,
+                                extract_claims=extract_claims, chunk_size=chunk_size,
+                                chunk_overlap=chunk_overlap, chunk_unit=chunk_unit,
+                                token_counter=token_counter, token_encoding=token_encoding,
+                                finalize=False, batch_abort=batch_abort,
                             )
                         else:
                             result = await self._build_from_pages_envelope(
-                                pages=envelope["pages"],
-                                metadata=metadata,
-                                schema=schema,
-                                extraction_concurrency=extraction_concurrency,
-                                max_gleanings=max_gleanings,
-                                extract_claims=extract_claims,
-                                window_size=window_size,
-                                window_overlap=window_overlap,
-                                finalize=False,
-                                batch_abort=batch_abort,
+                                pages=envelope["pages"], metadata=metadata, schema=schema,
+                                extraction_concurrency=extraction_concurrency, max_gleanings=max_gleanings,
+                                extract_claims=extract_claims, window_size=window_size,
+                                window_overlap=window_overlap, finalize=False, batch_abort=batch_abort,
                             )
-                        doc_usage = usage_snapshot(self.llm)
+                        attach_document_usage(self.llm, batch_scope.id, result)
                 finally:
-                    if isinstance(self.llm, UsageTrackingLLM):
-                        self.llm._ledger.forget(doc_run_id)
-                if doc_usage is not None:
-                    result["token_usage"] = {
-                        "totals": doc_usage["totals"],
-                        "stages": doc_usage["stages"],
-                    }
-                    if batch_scope.id and isinstance(self.llm, UsageTrackingLLM):
-                        self.llm._ledger._merge_summary(batch_scope.id, doc_usage)
+                    forget_document_usage(self.llm, doc_run_id)
                 return result
 
-            # Fixed workers over an iterator: only ``document_concurrency`` tasks
-            # exist no matter how many documents were passed.
             pending = iter(list(enumerate(documents)))
             results: list[dict | None] = [None] * len(documents)
 
@@ -407,17 +348,7 @@ class GraphBuilderPipeline:
                 for position, envelope in pending:
                     results[position] = await _build_one(envelope)
 
-            workers = [
-                asyncio.create_task(_document_worker())
-                for _ in range(max(int(document_concurrency), 1))
-            ]
-            try:
-                await asyncio.gather(*workers)
-            finally:
-                for task in workers:
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*workers, return_exceptions=True)
+            await self._run_workers(_document_worker, max(int(document_concurrency), 1))
 
             completed: list[dict] = []
             for result in results:
@@ -518,7 +449,7 @@ class GraphBuilderPipeline:
         self._require_concurrency(extraction_concurrency)
         mapping.validate()
         rows = [dict(row) for row in rows]
-        file_document_id = (
+        file_document_id_val = (
             metadata.default_document_id
             if isinstance(metadata, _FileMetadata)
             and not metadata.get("document_id")
@@ -527,20 +458,11 @@ class GraphBuilderPipeline:
         metadata = metadata or {}
         mapping_schema = mapping.to_schema()
         llm_schema = extraction_schema or mapping_schema
-        assembly_node_types = {node.label: node for node in llm_schema.node_types}
-        for direct in mapping_schema.node_types:
-            extracted = assembly_node_types.get(direct.label)
-            properties = {prop.name: prop for prop in extracted.properties} if extracted else {}
-            properties.update({prop.name: prop for prop in direct.properties})
-            assembly_node_types[direct.label] = NodeType(
-                label=direct.label, properties=list(properties.values()),
-                identity_property=direct.identity_property,
-            )
-        assembly_schema = GraphSchema(list(assembly_node_types.values()), [])
+        assembly_schema = build_assembly_schema(mapping_schema, llm_schema)
 
         with run_scope():
             text_hash = self._hash_rows(rows)
-            document_id = file_document_id or self._make_document_id_from_hash(
+            document_id = file_document_id_val or self._make_document_id_from_hash(
                 text_hash=text_hash, metadata=metadata
             )
             logger.info(
@@ -564,36 +486,17 @@ class GraphBuilderPipeline:
                     max_gleanings=max_gleanings,
                 )
 
-            graph_document = self.assembler.assemble(
+            extraction = await self._assemble_and_write(
                 document_id=document_id,
                 text_hash=text_hash,
                 chunks=chunks,
                 chunk_extractions=extractions,
                 metadata=metadata,
-                graph_name=self.graph_name,
-                identity_properties=self._identity_properties(assembly_schema),
                 schema=assembly_schema,
-                conflict_properties=self.entity_resolution_conflict_properties,
-            )
-            write_stats = await asyncio.to_thread(
-                self.graph_writer.write_graph_document, graph_document
-            )
-            logger.info(
-                "write complete to %s: %s entities, %s relationships",
-                self._graph_store_name(),
-                write_stats.get("entities"),
-                write_stats.get("relationships"),
+                llm_rows_count=len(llm_rows),
             )
 
-            result = {
-                "extraction": {
-                    "document_id": document_id,
-                    "chunks": len(chunks),
-                    "llm_rows": len(llm_rows),
-                    "write_stats": write_stats,
-                    "assembly_review_groups": graph_document.assembly_review_groups,
-                }
-            }
+            result: dict[str, Any] = {"extraction": extraction}
             if finalize:
                 result["validation"] = await self._finalize_graph()
             token_usage = usage_snapshot(self.llm)
@@ -660,15 +563,9 @@ class GraphBuilderPipeline:
         extraction_concurrency: int,
         max_gleanings: int,
     ) -> None:
-        """LLM-extract rows with text columns, merging into their extractions.
-
-        Extraction runs on the full row chunk text so FROM_CHUNK evidence
-        points at exactly what the LLM saw.
-        """
+        """LLM-extract rows with text columns, merging into their extractions."""
         pending_rows = [chunk for chunk in chunks if chunk.id in llm_rows]
         stopped = False
-        # Fixed workers over an iterator: pending tasks are bounded by
-        # extraction_concurrency instead of one task per row chunk.
         row_source = iter(pending_rows)
 
         async def _extract_worker(bar) -> None:
@@ -683,56 +580,17 @@ class GraphBuilderPipeline:
                 except BaseException:
                     stopped = True
                     raise
-                target = extractions[chunk.id]
-                target.nodes.extend(validated.nodes)
-                target.relationships.extend(validated.relationships)
-                for anchor_key, anchor_identity, rel_type in llm_rows[chunk.id]:
-                    if not anchor_key:
-                        continue
-                    anchor_label = anchor_key.split(":", 1)[0]
-                    anchor_identity_norm = anchor_identity.strip().lower()
-                    anchor_key_norm = anchor_key.strip().lower()
-                    for node in validated.nodes:
-                        # Skip self-links: resolution later merges the LLM
-                        # node with the direct anchor when names match.
-                        node_id_norm = node.id.strip().lower()
-                        raw_name = node.properties.get("name")
-                        node_name_norm = (
-                            raw_name.strip().lower()
-                            if isinstance(raw_name, str)
-                            else ""
-                        )
-                        if node_id_norm in (anchor_identity_norm, anchor_key_norm):
-                            continue
-                        if (
-                            node.label == anchor_label
-                            and node_name_norm
-                            and node_name_norm == anchor_identity_norm
-                        ):
-                            continue
-                        target.relationships.append(
-                            ExtractedRelationship(
-                                source_id=anchor_key,
-                                target_id=node.id,
-                                type=rel_type,
-                            )
-                        )
+                link_extracted_nodes_to_anchors(
+                    validated, extractions[chunk.id], llm_rows[chunk.id]
+                )
                 bar.update(1)
 
         with tqdm_asyncio(
             total=len(pending_rows), desc="Extracting rows", disable=None
         ) as bar:
-            workers = [
-                asyncio.create_task(_extract_worker(bar))
-                for _ in range(max(int(extraction_concurrency), 1))
-            ]
-            try:
-                await asyncio.gather(*workers)
-            finally:
-                for task in workers:
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*workers, return_exceptions=True)
+            await self._run_workers(
+                lambda: _extract_worker(bar), max(int(extraction_concurrency), 1)
+            )
 
     async def _extract_chunk(
         self,
@@ -742,8 +600,7 @@ class GraphBuilderPipeline:
         max_gleanings: int,
         extract_claims: bool,
     ) -> tuple[GraphExtraction, list[ExtractedClaim]]:
-        # Public IDs may contain source/title metadata. Use an opaque document
-        # fingerprint and chunk ordinal in errors, never text or provider errors.
+        # Use an opaque document fingerprint and chunk ordinal in error messages.
         context = (
             f"document={self._hash_text(document_id)[:16]} chunk={chunk.index + 1}"
         )
@@ -752,8 +609,6 @@ class GraphBuilderPipeline:
                 text=chunk.text, schema=schema, max_gleanings=max_gleanings
             )
         except _ExtractionValidationError as error:
-            # Only parser-created metadata is trusted across extraction; provider
-            # ValueError strings must never supply field context.
             raise ValueError(
                 f"Validation failed ({context} field={error.path}: {error.reason})"
             ) from None
@@ -765,16 +620,9 @@ class GraphBuilderPipeline:
         try:
             validated = self.validator.validate(raw, schema)
         except ValueError as error:
-            # Only inspect validator errors, not arbitrary provider messages.
-            # C02 emits schema field paths and fixed reasons, never values.
-            path = re.fullmatch(
-                r"((?:nodes|relationships)\[\d+\]\.properties(?:\.[^\r\n]+)?): "
-                r"(expected (?:an object|a finite number|STRING|INTEGER|FLOAT|"
-                r"BOOLEAN|DATE|DATETIME|LIST)|required property is missing or null)",
-                str(error),
-            )
-            field = f" field={path[1]}: {path[2]}" if path else ""
-            raise ValueError(f"Validation failed ({context}{field})") from None
+            raise ValueError(
+                format_chunk_validation_error(context, error)
+            ) from None
         except Exception:
             raise RuntimeError(f"Validation failed ({context})") from None
 
@@ -793,60 +641,16 @@ class GraphBuilderPipeline:
         return validated, claims
 
     @staticmethod
-    def _require_schema(schema: GraphSchema) -> None:
-        if not isinstance(schema, GraphSchema):
-            raise ValueError(
-                "schema must be a GraphSchema; to auto-generate one from sample "
-                "text, call analyze_schema/aanalyze_schema and pass the result"
-            )
-
-    @staticmethod
-    def _require_concurrency(
-        extraction_concurrency: int, document_concurrency: int | None = None
-    ) -> None:
-        if extraction_concurrency < 1:
-            raise ValueError("extraction_concurrency must be at least 1")
-        if document_concurrency is not None and document_concurrency < 1:
-            raise ValueError("document_concurrency must be at least 1")
-
-    @staticmethod
-    def _identity_properties(schema: GraphSchema) -> dict[str, str] | None:
-        """Map node label to a non-name identity property for entity keys."""
-        identity_properties = {
-            node_type.label: node_type.identity_property
-            for node_type in schema.node_types
-            if node_type.identity_property and node_type.identity_property != "name"
-        }
-        return identity_properties or None
-
-    def _validate_document_envelopes(self, documents: list[dict]) -> None:
-        if not isinstance(documents, list):
-            raise ValueError("documents must be a list")
-
-        for envelope in documents:
-            if not isinstance(envelope, dict):
-                raise ValueError("each document envelope must be a dict")
-
-            has_text = "text" in envelope
-            has_pages = "pages" in envelope
-
-            if has_text and has_pages:
-                raise ValueError(
-                    "document envelope must not contain both 'text' and 'pages'"
-                )
-            if not has_text and not has_pages:
-                raise ValueError(
-                    "document envelope must contain either 'text' or 'pages'"
-                )
-
-            if has_text and not isinstance(envelope["text"], str):
-                raise ValueError("document envelope 'text' must be a string")
-            if has_pages and not isinstance(envelope["pages"], list):
-                raise ValueError("document envelope 'pages' must be a list")
-
-            metadata = envelope.get("metadata")
-            if metadata is not None and not isinstance(metadata, dict):
-                raise ValueError("document envelope 'metadata' must be a dict")
+    async def _run_workers(factory: Callable[[], Any], count: int) -> None:
+        """Run fixed worker tasks, then cancel and drain any survivors."""
+        workers = [asyncio.create_task(factory()) for _ in range(count)]
+        try:
+            await asyncio.gather(*workers)
+        finally:
+            for task in workers:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
 
     def _make_text_chunker(
         self,
@@ -900,11 +704,7 @@ class GraphBuilderPipeline:
         return result
 
     async def _finalize_graph(self) -> dict:
-        """Run whole-graph post-processing after all documents are written.
-
-        Operates over the entire graph (scoped by graph_name), so it must run
-        once per build batch, not once per document.
-        """
+        """Run whole-graph post-processing after all documents are written."""
         logger.info("backfilling missing entity descriptions")
         await self._backfill_descriptions()
 
@@ -939,29 +739,62 @@ class GraphBuilderPipeline:
     def _write_finalize_summary(
         self, resolution: dict | None, validation: dict, token_usage: dict | None = None
     ) -> None:
-        """Print the post-resolution graph summary (always, via tqdm.write)."""
-        lines = [
-            "graph build summary:",
-            f"  final graph: {validation.get('entity_count')} entities, "
-            f"{validation.get('entity_relationship_count')} relationships",
-        ]
-        if resolution and resolution.get("skipped"):
-            lines.append(f"  entity resolution: skipped ({resolution.get('reason')})")
-        elif resolution:
-            merged_groups = resolution.get("merged_groups", 0)
-            llm_merged = len(resolution.get("ai_merged_review_groups", []))
-            deterministic = merged_groups - llm_merged
-            lines.append(
-                f"  entity resolution ({resolution.get('strategy')}): "
-                f"{resolution.get('merged_nodes', 0)} nodes merged "
-                f"across {merged_groups} groups "
-                f"(deterministic={deterministic}, llm={llm_merged}); "
-                f"{len(resolution.get('review_groups', []))} flagged for review"
+        """Print the post-resolution graph summary via tqdm.write."""
+        tqdm_asyncio.write(
+            format_finalize_summary(resolution, validation, token_usage)
+        )
+
+    async def _assemble_and_write(
+        self,
+        *,
+        document_id: str,
+        text_hash: str,
+        chunks: list,
+        chunk_extractions: dict,
+        metadata: dict,
+        schema: GraphSchema,
+        chunk_claims: dict | None = None,
+        llm_rows_count: int | None = None,
+    ) -> dict:
+        graph_document = self.assembler.assemble(
+            document_id=document_id,
+            text_hash=text_hash,
+            chunks=chunks,
+            chunk_extractions=chunk_extractions,
+            metadata=metadata,
+            graph_name=self.graph_name,
+            identity_properties=self._identity_properties(schema),
+            schema=schema,
+            conflict_properties=self.entity_resolution_conflict_properties,
+            chunk_claims=chunk_claims if chunk_claims else None,
+        )
+        write_stats = await asyncio.to_thread(
+            self.graph_writer.write_graph_document, graph_document
+        )
+        if llm_rows_count is not None:
+            logger.info(
+                "write complete to %s: %s entities, %s relationships",
+                self._graph_store_name(),
+                write_stats.get("entities"),
+                write_stats.get("relationships"),
             )
-        if token_usage:
-            lines.append("")
-            lines.append(render_usage_table(token_usage))
-        tqdm_asyncio.write("\n".join(lines))
+        else:
+            logger.info(
+                "write complete to %s: %s entities, %s relationships, %s claims",
+                self._graph_store_name(),
+                write_stats.get("entities"),
+                write_stats.get("relationships"),
+                write_stats.get("claims", 0),
+            )
+        summary: dict[str, Any] = {
+            "document_id": document_id,
+            "chunks": len(chunks),
+            "write_stats": write_stats,
+            "assembly_review_groups": graph_document.assembly_review_groups,
+        }
+        if llm_rows_count is not None:
+            summary["llm_rows"] = llm_rows_count
+        return summary
 
     async def _extract_and_write_chunks(
         self,
@@ -989,8 +822,6 @@ class GraphBuilderPipeline:
 
         stopped = False
         node_total = rel_total = 0
-        # Fixed workers over an iterator: pending tasks are bounded by
-        # extraction_concurrency instead of one task per chunk.
         pending = iter(chunks)
 
         async def _extract_worker(bar) -> None:
@@ -1004,8 +835,6 @@ class GraphBuilderPipeline:
                     )
                 except BaseException:
                     stopped = True
-                    # Close the document gate immediately, not after sibling
-                    # cancellation cleanup (which may await arbitrary work).
                     if batch_abort is not None:
                         batch_abort.set()
                     raise
@@ -1018,17 +847,9 @@ class GraphBuilderPipeline:
                 bar.update(1)
 
         with tqdm_asyncio(total=total, desc="Extracting", disable=None) as bar:
-            workers = [
-                asyncio.create_task(_extract_worker(bar))
-                for _ in range(max(int(extraction_concurrency), 1))
-            ]
-            try:
-                await asyncio.gather(*workers)
-            finally:
-                for task in workers:
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*workers, return_exceptions=True)
+            await self._run_workers(
+                lambda: _extract_worker(bar), max(int(extraction_concurrency), 1)
+            )
 
         tqdm_asyncio.write(
             f"extraction complete: {len(chunk_extractions)}/{total} succeeded, "
@@ -1040,36 +861,15 @@ class GraphBuilderPipeline:
         if total_claims:
             logger.info("total claims extracted: %s", total_claims)
 
-        graph_document = self.assembler.assemble(
+        return await self._assemble_and_write(
             document_id=document_id,
             text_hash=text_hash,
             chunks=chunks,
             chunk_extractions=chunk_extractions,
             metadata=metadata,
-            graph_name=self.graph_name,
-            identity_properties=self._identity_properties(schema),
             schema=schema,
-            conflict_properties=self.entity_resolution_conflict_properties,
-            chunk_claims=chunk_claims if chunk_claims else None,
+            chunk_claims=chunk_claims,
         )
-
-        write_stats = await asyncio.to_thread(
-            self.graph_writer.write_graph_document, graph_document
-        )
-        logger.info(
-            "write complete to %s: %s entities, %s relationships, %s claims",
-            self._graph_store_name(),
-            write_stats.get("entities"),
-            write_stats.get("relationships"),
-            write_stats.get("claims", 0),
-        )
-
-        return {
-            "document_id": document_id,
-            "chunks": len(chunks),
-            "write_stats": write_stats,
-            "assembly_review_groups": graph_document.assembly_review_groups,
-        }
 
     async def _backfill_descriptions(self):
         """Set description = '' on __Entity__ nodes missing the property."""
@@ -1126,11 +926,7 @@ class GraphBuilderPipeline:
             return None
 
     async def _embed_entities(self, *, require_complete: bool = False):
-        """Generate or refresh entity vectors.
-
-        With ``require_complete`` or ``fail_on_embedding_error``, check for
-        missing or stale vectors after embedding. Raise if any remain.
-        """
+        """Generate or refresh entity vectors."""
         embedder = EntityEmbedder(
             self.graph_store, self.embedder, graph_name=self.graph_name
         )
@@ -1155,12 +951,7 @@ class GraphBuilderPipeline:
                 raise
 
     async def _embed_chunks(self):
-        """Generate vector embeddings for source chunks.
-
-        Optional stage: chunk vectors only enable relevance-ranked source
-        selection in local/DRIFT retrieval. A failure is logged and never fails
-        the build, because ranking falls back to chunk-id order without them.
-        """
+        """Generate vector embeddings for source chunks."""
         embedder = ChunkEmbedder(
             self.graph_store, self.embedder, graph_name=self.graph_name
         )
@@ -1187,64 +978,4 @@ class GraphBuilderPipeline:
         return await asyncio.to_thread(self.graph_store.validate_graph_build)
 
     def _graph_store_name(self) -> str:
-        """Return a human-readable name derived from the graph store class."""
-        class_name = type(self.graph_store).__name__
-        suffix = "GraphStore"
-        if class_name.endswith(suffix) and len(class_name) > len(suffix):
-            return class_name[: -len(suffix)]
-        return class_name
-
-    def _hash_text(self, text: str) -> str:
-        return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-    @staticmethod
-    def _hash_rows(rows: list[dict]) -> str:
-        """Hash row texts incrementally with identical output to joining with '\\n\\n'."""
-        hasher = hashlib.sha256()
-        for index, row in enumerate(rows):
-            if index > 0:
-                hasher.update(b"\n\n")
-            hasher.update(row_text(row).encode("utf-8"))
-        return hasher.hexdigest()
-
-    def _make_document_id_from_hash(self, text_hash: str, metadata: dict) -> str:
-        explicit = metadata.get("document_id")
-        if explicit:
-            return str(explicit)
-        source = metadata.get("source") or metadata.get("title")
-        if source:
-            return f"doc:{self._hash_text(str(source))[:16]}"
-        return f"doc:{text_hash[:16]}"
-
-    def _file_document_id(
-        self, path: str | Path, worksheet: str | None = None
-    ) -> str:
-        """Hash the canonical file path and actual worksheet title."""
-        identity = str(Path(path).resolve())
-        if worksheet is not None:
-            # A NUL cannot occur in a path or worksheet title.
-            identity = f"{identity}\0{worksheet}"
-        return f"doc:{self._hash_text(identity)[:16]}"
-
-    def _file_metadata(
-        self, path: str | Path, metadata: dict | None, worksheet: str | None = None
-    ) -> dict:
-        """Keep source readable; wrap a default file identity without a key."""
-        provided = metadata or {}
-        result = {"source": Path(path).name, **provided}
-        if not provided.get("document_id") and "source" not in provided:
-            return _FileMetadata(
-                result, self._file_document_id(path, worksheet)
-            )
-        return result
-
-    def _make_document_id(self, text: str, metadata: dict) -> str:
-        explicit = metadata.get("document_id")
-        if explicit:
-            return str(explicit)
-        source = metadata.get("source") or metadata.get("title")
-        if source:
-            # Slipugged slugs collided ("A/B" → "a-b" == "A-B"); hash instead.
-            return f"doc:{self._hash_text(str(source))[:16]}"
-
-        return f"doc:{self._hash_text(text)[:16]}"
+        return graph_store_name(self.graph_store)
