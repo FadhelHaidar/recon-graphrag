@@ -580,3 +580,44 @@ class _CommunityReportStoreMixin:
             },
         )
         return _affected_count(rows, "written") > 0
+
+    def _mark_community_report_embeddings_failed_guarded(
+        self,
+        graph_name: str,
+        pairs: list[dict],
+    ) -> int:
+        """Mark embedding failures for a batch of selected report snapshots."""
+        if not pairs:
+            return 0
+        query = f"""
+        UNWIND $pairs AS pair
+        MATCH (c:Community {{
+            graph_name: $graph_name,
+            id: pair.id,
+            level: pair.level
+        }})
+        // Acquire a write lock before the snapshot checks.
+        SET c.`__recon_community_write_lock` = $lock_token
+        WITH c, pair,
+             {_COMMUNITY_SNAPSHOT_MATCH_CLAUSES}
+        // Remove the temporary lock before the statement ends. A rejected
+        // row keeps its diagnostics and leaves no lock property.
+        SET c.`__recon_community_write_lock` = NULL
+        FOREACH (_ IN CASE WHEN generation_matches AND revision_matches
+                           AND text_matches AND input_matches
+                      THEN [1] ELSE [] END |
+            SET c.report_embedding_error = pair.error
+        )
+        RETURN sum(CASE WHEN generation_matches AND revision_matches
+                        AND text_matches AND input_matches
+                   THEN 1 ELSE 0 END) AS written
+        """
+        rows = self.execute_query(
+            query,
+            {
+                "graph_name": graph_name,
+                "pairs": pairs,
+                "lock_token": uuid4().hex,
+            },
+        )
+        return _affected_count(rows, "written")

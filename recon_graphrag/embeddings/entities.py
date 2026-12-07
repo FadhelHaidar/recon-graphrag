@@ -6,16 +6,13 @@ the graph for semantic retrieval.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 
-from tqdm.asyncio import tqdm_asyncio
-
+from recon_graphrag.embeddings._runner import run_node_embedding_loop
 from recon_graphrag.embeddings.base import _DEFAULT_CONCURRENCY, BaseEmbedder
 from recon_graphrag.entity_text import (
     embedder_fingerprint,
     entity_embedding_text,
-    text_fingerprint,
     value_to_text,
 )
 from recon_graphrag.graphdb.base import GraphStore
@@ -48,90 +45,49 @@ class EntityEmbedder:
         Embed up to ``self.concurrency`` entities concurrently.
         Write each batch of successful vectors together.
         """
-        total = 0
-        semaphore = asyncio.Semaphore(self.concurrency)
-        attempted_ids: set[str | int] = set()
-        model_fingerprint = self.model_fingerprint
 
-        while True:
-            entities = await asyncio.to_thread(
-                self.graph_store.get_unembedded_entities,
+        def _fetch(limit: int, attempted: set[str | int]) -> list[dict]:
+            return self.graph_store.get_unembedded_entities(
                 graph_name=self.graph_name,
-                limit=batch_size,
-                model_fingerprint=model_fingerprint,
-                exclude_ids=list(attempted_ids),
-            )
-            if not entities:
-                break
-
-            # Keep termination protection even if an adapter ignores exclusions.
-            entities = [entity for entity in entities if entity["id"] not in attempted_ids]
-            if not entities:
-                logger.warning(
-                    "stopping: %s entities could not be embedded (no progress); "
-                    "leaving them unembedded",
-                    len(attempted_ids),
-                )
-                break
-            attempted_ids.update(entity["id"] for entity in entities)
-
-            # Returns the exception on failure so tqdm_asyncio.gather (no
-            # return_exceptions=) still lets the caller sort ok/failed results.
-            async def _embed(entity: dict):
-                async with semaphore:
-                    try:
-                        text = entity_embedding_text(
-                            labels=entity.get("labels"),
-                            name=entity.get("name", ""),
-                            description=entity.get("description", ""),
-                            entity_type=entity.get("type"),
-                        )
-                        embedding = await self.embedder.async_embed_query(text)
-                        return entity["id"], embedding, text
-                    except Exception as embed_error:
-                        return embed_error
-
-            results = await tqdm_asyncio.gather(
-                *[_embed(e) for e in entities],
-                desc="Embedding entities",
-                disable=None,
+                limit=limit,
+                model_fingerprint=self.model_fingerprint,
+                exclude_ids=list(attempted),
             )
 
-            ids, embeddings, fingerprints = [], [], []
-            for entity, result in zip(entities, results, strict=True):
-                if isinstance(result, Exception):
-                    # Entity ids are uuid5 URNs, so the warning stays traceable
-                    # without putting names or provider payloads in logs.
-                    logger.warning(
-                        "error embedding entity id=%s type=%s",
-                        entity["id"],
-                        type(result).__name__,
-                    )
-                    logger.debug(
-                        "error embedding entity id=%s name=%s: %s",
-                        entity["id"],
-                        value_to_text(entity.get("name", entity.get("description", ""))),
-                        result,
-                    )
-                elif result is not None:
-                    ids.append(result[0])
-                    embeddings.append(result[1])
-                    # Fingerprint the exact text sent to the provider; the
-                    # entity row can change while the await is pending.
-                    fingerprints.append(text_fingerprint(result[2]))
+        def _build_text(entity: dict) -> str:
+            return entity_embedding_text(
+                labels=entity.get("labels"),
+                name=entity.get("name", ""),
+                description=entity.get("description", ""),
+                entity_type=entity.get("type"),
+            )
 
-            if ids:
-                await asyncio.to_thread(
-                    self.graph_store.upsert_vectors,
-                    ids,
-                    "embedding",
-                    embeddings,
-                    content_fingerprints=fingerprints,
-                    model_fingerprint=model_fingerprint,
-                )
-                total += len(ids)
+        def _log_failure(entity: dict, error: Exception) -> None:
+            # Entity ids are uuid5 URNs, so the warning stays traceable
+            # without putting names or provider payloads in logs.
+            logger.warning(
+                "error embedding entity id=%s type=%s",
+                entity["id"],
+                type(error).__name__,
+            )
+            logger.debug(
+                "error embedding entity id=%s name=%s: %s",
+                entity["id"],
+                value_to_text(entity.get("name", entity.get("description", ""))),
+                error,
+            )
 
-        if not attempted_ids:
-            logger.info("all entities already have embeddings")
-        else:
-            logger.info("embedded %s of %s attempted entities; failed items remain pending", total, len(attempted_ids))
+        await run_node_embedding_loop(
+            graph_store=self.graph_store,
+            embedder=self.embedder,
+            model_fingerprint=self.model_fingerprint,
+            concurrency=self.concurrency,
+            batch_size=batch_size,
+            desc="Embedding entities",
+            item_label="entities",
+            logger=logger,
+            fetch_batch=_fetch,
+            build_text=_build_text,
+            log_failure=_log_failure,
+            summary_mode="attempted",
+        )

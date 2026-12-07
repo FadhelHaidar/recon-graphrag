@@ -371,6 +371,26 @@ class BaseGraphStore(_CommunityReportStoreMixin):
         model_fingerprint: str | None = None,
     ) -> None:
         """Batch upsert vector embeddings onto nodes matched by store node ID."""
+        self._upsert_vectors_internal(
+            node_ids,
+            embedding_property,
+            vectors,
+            content_fingerprints=content_fingerprints,
+            model_fingerprint=model_fingerprint,
+            check_legacy=True,
+        )
+
+    def _upsert_vectors_internal(
+        self,
+        node_ids: list[str],
+        embedding_property: str,
+        vectors: list[list[float]],
+        *,
+        content_fingerprints: list[str] | None = None,
+        model_fingerprint: str | None = None,
+        check_legacy: bool = True,
+    ) -> None:
+        """Upsert vectors, optionally skipping the legacy snapshot read."""
         if len(node_ids) != len(vectors):
             raise ValueError("node_ids and vectors must have the same length")
         if content_fingerprints is not None and len(content_fingerprints) != len(node_ids):
@@ -393,7 +413,7 @@ class BaseGraphStore(_CommunityReportStoreMixin):
         ]
         # NULL expected input also occurs after summarization; validate its text
         # and compare the snapshot again in the write, not just in this read.
-        if content_fingerprints is not None:
+        if check_legacy and content_fingerprints is not None:
             legacy_inputs = self.execute_query(
                 f"""
                 MATCH (n)
@@ -661,7 +681,8 @@ class BaseGraphStore(_CommunityReportStoreMixin):
                e.name AS name,
                CASE WHEN e.description IS NOT NULL THEN e.description ELSE '' END AS description,
                e.embedding_content_fingerprint AS embedding_content_fingerprint,
-               e.embedding_model_fingerprint AS embedding_model_fingerprint
+               e.embedding_model_fingerprint AS embedding_model_fingerprint,
+               e.embedding_input_fingerprint IS NOT NULL AS has_input_fingerprint
         LIMIT $limit
         """
         return self.execute_query(
@@ -701,7 +722,8 @@ class BaseGraphStore(_CommunityReportStoreMixin):
                    AND c.embedding_content_fingerprint <> c.embedding_input_fingerprint))
         RETURN {self._node_id_fn}(c) AS id,
                c.id AS chunk_id,
-               c.text AS text
+               c.text AS text,
+               c.embedding_input_fingerprint IS NOT NULL AS has_input_fingerprint
         LIMIT $limit
         """
         return self.execute_query(query, params)
