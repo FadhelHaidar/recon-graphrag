@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from recon_graphrag.embeddings.base import BaseEmbedder
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.models.artifacts import Citation
+from recon_graphrag.retrieval._common import _CachedTokenCounter
 from recon_graphrag.retrieval.citations import (
     _dedupe_citations,
     format_citation_metadata,
@@ -165,7 +166,8 @@ class MixedContextBuilder:
         self._validate_allocation(alloc)
         if token_budget < 0:
             raise ValueError("token_budget must be non-negative")
-        heading_reserve = self.counter.count(
+        counter = _CachedTokenCounter(self.counter)
+        heading_reserve = counter.count(
             "=== Graph Facts ===\n\n=== Source Text ===\n\n"
             "=== Community Reports ===\n\n"
         )
@@ -191,99 +193,13 @@ class MixedContextBuilder:
         )
         claims.sort(key=lambda c: (-c.evidence_count, c.claim_id))
 
-        budgets = self._compute_budgets(content_budget, alloc)
-
-        entity_items = [
-            PackItem(
-                id=e.id,
-                text=self._render_entity(e),
-                priority=entity_scores.get(e.id, 0.0),
-            )
-            for e in entities
-        ]
-        rel_items = [
-            PackItem(
-                id=f"{r.source_id}:{r.relationship_type}:{r.target_id}",
-                text=self._render_relationship(r),
-                priority=r.weight,
-            )
-            for r in relationships
-        ]
-        tu_items = [
-            PackItem(
-                id=t.chunk_id,
-                text=t.text,
-                priority=float(t.coverage),
-            )
-            for t in text_units
-        ]
-        cr_items = [
-            PackItem(
-                id=c.community_id,
-                text=self._render_community_report(c),
-                priority=c.rating or 0.0,
-            )
-            for c in community_reports
-        ]
-        claim_items = [
-            PackItem(
-                id=c.claim_id,
-                text=self._render_claim(c),
-                priority=float(c.evidence_count),
-            )
-            for c in claims
-        ]
-
-        graph_fact_items = entity_items + rel_items + claim_items
-
-        packed_tu = pack_items(tu_items, budgets["text_units"], self.counter)
-        packed_cr = pack_items(cr_items, budgets["community_reports"], self.counter)
-        packed_gf = pack_items(
-            graph_fact_items, budgets["graph_facts"], self.counter
+        tu_items, cr_items, graph_fact_items = self._build_pack_items(
+            entities, relationships, text_units, community_reports, claims, entity_scores
         )
-
-        overflow = max(
-            content_budget
-            - packed_tu.used_tokens
-            - packed_cr.used_tokens
-            - packed_gf.used_tokens,
-            0,
+        packed_tu, packed_cr, packed_gf = self._pack_categories(
+            tu_items, cr_items, graph_fact_items, content_budget, alloc, counter
         )
-        if overflow > 0:
-            packed_tu, overflow = self._pack_overflow(packed_tu, tu_items, overflow)
-            packed_gf, overflow = self._pack_overflow(packed_gf, graph_fact_items, overflow)
-            packed_cr, overflow = self._pack_overflow(packed_cr, cr_items, overflow)
-            # Overflow can admit a report the report budget skipped; keep the
-            # overlap-first ranking in the final order.
-            cr_rank = {item.id: index for index, item in enumerate(cr_items)}
-            packed_cr = PackResult(
-                included=sorted(
-                    packed_cr.included, key=lambda item: cr_rank[item.id]
-                ),
-                excluded=packed_cr.excluded,
-                used_tokens=packed_cr.used_tokens,
-                max_tokens=packed_cr.max_tokens,
-                truncated_item_ids=packed_cr.truncated_item_ids,
-            )
-
-        sections: list[str] = []
-        if packed_gf.included:
-            sections.append(
-                "=== Graph Facts ===\n"
-                + "\n\n".join(i.text for i in packed_gf.included)
-            )
-        if packed_tu.included:
-            sections.append(
-                "=== Source Text ===\n"
-                + "\n\n".join(i.text for i in packed_tu.included)
-            )
-        if packed_cr.included:
-            sections.append(
-                "=== Community Reports ===\n"
-                + "\n\n".join(i.text for i in packed_cr.included)
-            )
-
-        context = "\n\n".join(sections)
+        context = self._render_sections(packed_gf, packed_tu, packed_cr)
 
         entity_id_set = {e.id for e in entities}
         rel_key_set = {
@@ -310,44 +226,12 @@ class MixedContextBuilder:
         }
         reports_by_id = {c.community_id: c for c in community_reports}
 
-        # Citations may only reference evidence that survived packing.
-        citations: list[Citation] = []
-        citation_warnings: list[dict[str, str]] = []
-        if included_chunk_ids:
-            try:
-                citations = resolve_chunk_citations(
-                    self.graph_store, self.graph_name, included_chunk_ids
-                )
-            except Exception:
-                citation_warnings.append({
-                    "code": "citation_resolution_failed", "stage": "chunk"
-                })
-        references = [
-            *(
-                {"target_type": "entity", "target_id": entity_id}
-                for entity_id in included_entity_ids
-            ),
-            *(
-                {"target_type": "relationship", "target_id": rel_key}
-                for rel_key in included_rel_keys
-            ),
-            *(
-                {"target_type": "claim", "target_id": claim_id}
-                for claim_id in included_claim_ids
-            ),
-        ]
-        if references:
-            try:
-                citations.extend(
-                    resolve_reference_citations(
-                        self.graph_store, self.graph_name, references
-                    )
-                )
-            except Exception:
-                citation_warnings.append({
-                    "code": "citation_resolution_failed", "stage": "reference"
-                })
-        citations = _dedupe_citations(citations)
+        citations, citation_warnings = self._resolve_citations(
+            included_chunk_ids,
+            included_entity_ids,
+            included_rel_keys,
+            included_claim_ids,
+        )
 
         if synthesize_citation_metadata:
             citation_lines = format_citation_metadata(
@@ -362,7 +246,7 @@ class MixedContextBuilder:
                     ]
                 )
 
-        total_tokens = self.counter.count(context)
+        total_tokens = counter.count(context)
 
         return MixedContextResult(
             context=context,
@@ -390,6 +274,166 @@ class MixedContextBuilder:
                 if i.id in reports_by_id
             ],
         )
+
+    def _build_pack_items(
+        self,
+        entities: list[EntityCandidate],
+        relationships: list[RelationshipCandidate],
+        text_units: list[TextUnitCandidate],
+        community_reports: list[CommunityReportCandidate],
+        claims: list[ClaimCandidate],
+        entity_scores: dict[str, float],
+    ) -> tuple[list[PackItem], list[PackItem], list[PackItem]]:
+        entity_items = [
+            PackItem(
+                id=e.id,
+                text=self._render_entity(e),
+                priority=entity_scores.get(e.id, 0.0),
+            )
+            for e in entities
+        ]
+        rel_items = [
+            PackItem(
+                id=f"{r.source_id}:{r.relationship_type}:{r.target_id}",
+                text=self._render_relationship(r),
+                priority=r.weight,
+            )
+            for r in relationships
+        ]
+        tu_items = [
+            PackItem(id=t.chunk_id, text=t.text, priority=float(t.coverage))
+            for t in text_units
+        ]
+        cr_items = [
+            PackItem(
+                id=c.community_id,
+                text=self._render_community_report(c),
+                priority=c.rating or 0.0,
+            )
+            for c in community_reports
+        ]
+        claim_items = [
+            PackItem(
+                id=c.claim_id,
+                text=self._render_claim(c),
+                priority=float(c.evidence_count),
+            )
+            for c in claims
+        ]
+        return tu_items, cr_items, entity_items + rel_items + claim_items
+
+    def _pack_categories(
+        self,
+        tu_items: list[PackItem],
+        cr_items: list[PackItem],
+        graph_fact_items: list[PackItem],
+        content_budget: int,
+        alloc: dict[str, float],
+        counter: TokenCounter,
+    ) -> tuple[PackResult, PackResult, PackResult]:
+        budgets = self._compute_budgets(content_budget, alloc)
+        packed_tu = pack_items(tu_items, budgets["text_units"], counter)
+        packed_cr = pack_items(cr_items, budgets["community_reports"], counter)
+        packed_gf = pack_items(graph_fact_items, budgets["graph_facts"], counter)
+
+        overflow = max(
+            content_budget
+            - packed_tu.used_tokens
+            - packed_cr.used_tokens
+            - packed_gf.used_tokens,
+            0,
+        )
+        if overflow > 0:
+            packed_tu, overflow = self._pack_overflow(
+                packed_tu, tu_items, overflow, counter=counter
+            )
+            packed_gf, overflow = self._pack_overflow(
+                packed_gf, graph_fact_items, overflow, counter=counter
+            )
+            packed_cr, overflow = self._pack_overflow(
+                packed_cr, cr_items, overflow, counter=counter
+            )
+            # Overflow can admit a report the report budget skipped; keep the
+            # overlap-first ranking in the final order.
+            cr_rank = {item.id: index for index, item in enumerate(cr_items)}
+            packed_cr = PackResult(
+                included=sorted(
+                    packed_cr.included, key=lambda item: cr_rank[item.id]
+                ),
+                excluded=packed_cr.excluded,
+                used_tokens=packed_cr.used_tokens,
+                max_tokens=packed_cr.max_tokens,
+                truncated_item_ids=packed_cr.truncated_item_ids,
+            )
+        return packed_tu, packed_cr, packed_gf
+
+    @staticmethod
+    def _render_sections(
+        packed_gf: PackResult, packed_tu: PackResult, packed_cr: PackResult
+    ) -> str:
+        sections: list[str] = []
+        if packed_gf.included:
+            sections.append(
+                "=== Graph Facts ===\n"
+                + "\n\n".join(i.text for i in packed_gf.included)
+            )
+        if packed_tu.included:
+            sections.append(
+                "=== Source Text ===\n"
+                + "\n\n".join(i.text for i in packed_tu.included)
+            )
+        if packed_cr.included:
+            sections.append(
+                "=== Community Reports ===\n"
+                + "\n\n".join(i.text for i in packed_cr.included)
+            )
+        return "\n\n".join(sections)
+
+    def _resolve_citations(
+        self,
+        included_chunk_ids: list[str],
+        included_entity_ids: list[str],
+        included_rel_keys: list[str],
+        included_claim_ids: list[str],
+    ) -> tuple[list[Citation], list[dict[str, str]]]:
+        # Citations may only reference evidence that survived packing.
+        citations: list[Citation] = []
+        citation_warnings: list[dict[str, str]] = []
+        if included_chunk_ids:
+            try:
+                citations = resolve_chunk_citations(
+                    self.graph_store, self.graph_name, included_chunk_ids
+                )
+            except Exception:
+                citation_warnings.append(
+                    {"code": "citation_resolution_failed", "stage": "chunk"}
+                )
+        references = [
+            *(
+                {"target_type": "entity", "target_id": entity_id}
+                for entity_id in included_entity_ids
+            ),
+            *(
+                {"target_type": "relationship", "target_id": rel_key}
+                for rel_key in included_rel_keys
+            ),
+            *(
+                {"target_type": "claim", "target_id": claim_id}
+                for claim_id in included_claim_ids
+            ),
+        ]
+        if references:
+            try:
+                citations.extend(
+                    resolve_reference_citations(
+                        self.graph_store, self.graph_name, references
+                    )
+                )
+            except Exception:
+                citation_warnings.append(
+                    {"code": "citation_resolution_failed", "stage": "reference"}
+                )
+        return _dedupe_citations(citations), citation_warnings
 
     # Candidate collection
     def _collect_entities(
@@ -623,10 +667,12 @@ class MixedContextBuilder:
         packed: PackResult,
         all_items: list[PackItem],
         overflow: int,
+        *,
+        counter: TokenCounter | None = None,
     ) -> tuple[PackResult, int]:
         included_ids = {item.id for item in packed.included}
         remaining = [item for item in all_items if item.id not in included_ids]
-        extra = pack_items(remaining, overflow, self.counter)
+        extra = pack_items(remaining, overflow, counter or self.counter)
         extra_ids = {item.id for item in extra.included}
         merged = PackResult(
             included=packed.included + extra.included,

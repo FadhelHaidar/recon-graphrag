@@ -26,6 +26,10 @@ from recon_graphrag.observability import (
     track_usage,
     usage_snapshot,
 )
+from recon_graphrag.retrieval._common import (
+    build_hybrid_retriever,
+    build_retrieval_params,
+)
 from recon_graphrag.retrieval.citations import (
     format_citation_metadata,
     resolve_chunk_citations,
@@ -91,19 +95,17 @@ class LocalSearchRetriever:
         A query vector selects relevance-ranked source chunks. Without a vector,
         source chunks retain chunk-ID order. Caller parameters override defaults.
         """
-        params: dict[str, Any] = {
-            "rel_limit": self.top_k_relationships,
-            "source_limit": self.top_k_sources,
-        }
-        if query_vector:
-            params["query_vector"] = query_vector
-        params.update(query_params or {})
-        return params
+        return build_retrieval_params(
+            self.top_k_relationships,
+            self.top_k_sources,
+            query_params,
+            query_vector,
+        )
 
     def _build_retriever(self) -> HybridEntityRetriever:
-        return HybridEntityRetriever(
-            graph_store=self.graph_store,
-            embedder=self.embedder,
+        return build_hybrid_retriever(
+            self.graph_store,
+            self.embedder,
             vector_index_name=self.vector_index_name,
             fulltext_index_name=self.fulltext_index_name,
             retrieval_query=self.retrieval_query,

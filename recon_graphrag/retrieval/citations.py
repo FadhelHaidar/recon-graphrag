@@ -247,21 +247,7 @@ def resolve_reference_citations(
         for chunk_id in category_chunk_ids:
             chunk_category.setdefault(chunk_id, category)
     citations.sort(key=lambda citation: chunk_category.get(citation.chunk_id, 3))
-
-    seen: set[tuple[str, str, int | None, int | None]] = set()
-    deduped: list[Citation] = []
-    for citation in citations:
-        key = (
-            citation.document_id,
-            citation.chunk_id,
-            citation.page_start,
-            citation.page_end,
-        )
-        if key in seen:
-            continue
-        seen.add(key)
-        deduped.append(citation)
-    return deduped
+    return _dedupe_citations(citations)
 
 
 def _citation_metadata(row: dict) -> dict:
