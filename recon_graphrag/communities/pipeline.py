@@ -194,15 +194,9 @@ class CommunityPipeline:
             generation_lost = False
             for lvl in levels:
                 if generation_guarded:
-                    changed_level = await asyncio.to_thread(
-                        self._first_generation_mismatch,
-                        bound_generation,
-                        [lvl],
-                    )
-                    if changed_level is not None:
-                        self._append_generation_warning(
-                            maintenance_warnings, changed_level
-                        )
+                    if await self._generation_changed(
+                        bound_generation, [lvl], maintenance_warnings
+                    ):
                         generation_lost = True
                         break
 
@@ -241,15 +235,9 @@ class CommunityPipeline:
                     break
 
             if generation_guarded and not generation_lost:
-                changed_level = await asyncio.to_thread(
-                    self._first_generation_mismatch,
-                    bound_generation,
-                    levels,
-                )
-                if changed_level is not None:
-                    self._append_generation_warning(
-                        maintenance_warnings, changed_level
-                    )
+                if await self._generation_changed(
+                    bound_generation, levels, maintenance_warnings
+                ):
                     generation_lost = True
 
             # Step 6: Embed community reports
@@ -281,15 +269,9 @@ class CommunityPipeline:
                         expected_generation=bound_generation,
                     )
                     embedded_count = int(confirmed or 0)
-                    changed_level = await asyncio.to_thread(
-                        self._first_generation_mismatch,
-                        bound_generation,
-                        levels,
-                    )
-                    if changed_level is not None:
-                        self._append_generation_warning(
-                            maintenance_warnings, changed_level
-                        )
+                    if await self._generation_changed(
+                        bound_generation, levels, maintenance_warnings
+                    ):
                         generation_lost = True
                 else:
                     logger.warning(
@@ -404,6 +386,21 @@ class CommunityPipeline:
                 "unguarded path."
             )
         return self.graph_store.detect_communities(**kwargs), None, False
+
+    async def _generation_changed(
+        self,
+        expected_generation: str | None,
+        levels: list[int],
+        warnings: list[dict],
+    ) -> bool:
+        """Return True when a level moved, recording one warning if it did."""
+        changed_level = await asyncio.to_thread(
+            self._first_generation_mismatch, expected_generation, levels
+        )
+        if changed_level is None:
+            return False
+        self._append_generation_warning(warnings, changed_level)
+        return True
 
     def _first_generation_mismatch(
         self, expected_generation: str | None, levels: list[int]

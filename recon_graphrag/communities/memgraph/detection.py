@@ -17,24 +17,20 @@ backend but is not forwarded to the algorithm.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
+from recon_graphrag.communities._detection_base import _BaseCommunityDetector
 from recon_graphrag.graphdb._community_publication import (
     new_community_generation_token,
     replace_community_hierarchy,
     verify_memgraph_community_generation_constraint,
 )
-from recon_graphrag.graphdb.base import GraphStore
-from recon_graphrag.graphdb.cypher import (
-    escape_cypher_identifier,
-)
 from recon_graphrag.graphdb._provenance import build_uid
+from recon_graphrag.graphdb.cypher import escape_cypher_identifier
 from recon_graphrag.graphdb.store_base import QueryExecutor
 
-DEFAULT_GRAPH_NAME = "entity-graph"
 
-
-class CommunityDetector:
+class CommunityDetector(_BaseCommunityDetector):
     """Run MAGE Leiden community detection on the entity graph in Memgraph.
 
     Detection requires the ``CommunityGeneration`` uniqueness constraint that
@@ -43,65 +39,18 @@ class CommunityDetector:
 
     random_seed is accepted for API symmetry with the Neo4j backend but is not
     used by MAGE, whose Leiden implementation does not expose a seed parameter.
+
+    Steps:
+    1. Run MAGE leiden_community_detection.get_subgraph() on the entity
+       subgraph. `tolerance` is mapped to MAGE's `resolution_parameter`
+       because MAGE does not expose a separate tolerance parameter.
+    2. Normalize the returned community paths and build every community,
+       membership, and parent row.
+    3. In one transaction: publish this invocation's generation token,
+       replace existing communities for this graph_name, create Community
+       nodes and IN_COMMUNITY relationships with that token, then build the
+       PARENT_COMMUNITY hierarchy between adjacent levels.
     """
-
-    def __init__(
-        self,
-        graph_store: GraphStore,
-        relationship_types: Optional[list[str]] = None,
-        max_levels: int = 3,
-        gamma: float = 1.0,
-        theta: float = 0.01,
-        tolerance: float = 1e-4,
-        graph_name: str = DEFAULT_GRAPH_NAME,
-        relationship_weight_property: Optional[str] = None,
-        random_seed: Optional[int] = 42,
-        entity_label: str = "__Entity__",
-        community_label: str = "Community",
-    ):
-        self.graph_store = graph_store
-        self.relationship_types = relationship_types
-        self.max_levels = max_levels
-        self.gamma = gamma
-        self.theta = theta
-        self.tolerance = tolerance
-        self.graph_name = graph_name
-        self.relationship_weight_property = relationship_weight_property
-        self.random_seed = random_seed
-        self.entity_label = entity_label
-        self.community_label = community_label
-
-        if self.max_levels < 1:
-            raise ValueError("max_levels must be >= 1")
-        if self.gamma <= 0:
-            raise ValueError("gamma must be > 0")
-        if self.theta <= 0:
-            raise ValueError("theta must be > 0")
-        if self.tolerance <= 0:
-            raise ValueError("tolerance must be > 0")
-
-    def detect(self) -> list[dict[str, Any]]:
-        """Run Leiden and create hierarchical Community nodes.
-
-        Steps:
-        1. Run MAGE leiden_community_detection.get_subgraph() on the entity
-           subgraph. `tolerance` is mapped to MAGE's `resolution_parameter`
-           because MAGE does not expose a separate tolerance parameter.
-        2. Normalize the returned community paths and build every community,
-           membership, and parent row.
-        3. In one transaction: publish this invocation's generation token,
-           replace existing communities for this graph_name, create Community
-           nodes and IN_COMMUNITY relationships with that token, then build the
-           PARENT_COMMUNITY hierarchy between adjacent levels.
-
-        Existing communities survive any failure before the replacement
-        transaction commits. The invocation token is not returned here; use
-        ``_detect_with_generation`` when a caller needs it.
-
-        Returns list of {community_id, level, entity_count, child_community_count}.
-        """
-        stats, _ = self._detect_with_generation()
-        return stats
 
     def _detect_with_generation(self) -> tuple[list[dict[str, Any]], str]:
         """Run detection and return its stats with this invocation's token.
@@ -121,55 +70,11 @@ class CommunityDetector:
         stats = self._write_community_hierarchy(paths, token)
         return stats, token
 
-    def _cleanup_communities(self, executor=None):
-        community_label = escape_cypher_identifier(self.community_label)
-        query = f"""
-        MATCH (c:{community_label} {{graph_name: $graph_name}})
-        DETACH DELETE c
-        """
-        (executor or self.graph_store).execute_query(
-            query, {"graph_name": self.graph_name}
-        )
-
     def _get_valid_relationship_types(self) -> list[str]:
+        self._require_entity_nodes()
+        valid_types = self._existing_relationship_types()
+
         entity_label = escape_cypher_identifier(self.entity_label)
-        count = self.graph_store.execute_query(
-            f"""
-            MATCH (e:{entity_label} {{graph_name: $graph_name}})
-            RETURN count(e) AS cnt
-            """,
-            {"graph_name": self.graph_name},
-        )
-        if not count or count[0]["cnt"] == 0:
-            raise RuntimeError(
-                f"No {self.entity_label} nodes found. "
-                "Run ingestion before community detection."
-            )
-
-        existing = self.graph_store.execute_query(
-            f"""
-            MATCH (:{entity_label} {{graph_name: $graph_name}})-[r]-(:{entity_label} {{graph_name: $graph_name}})
-            WHERE r.graph_name = $graph_name
-            RETURN DISTINCT type(r) AS t
-            """,
-            {"graph_name": self.graph_name},
-        )
-        existing_types = {r["t"] for r in existing}
-
-        if self.relationship_types is None:
-            excluded_types = {"IN_COMMUNITY", "PARENT_COMMUNITY"}
-            valid_types = sorted(existing_types - excluded_types)
-        else:
-            valid_types = [rt for rt in self.relationship_types if rt in existing_types]
-
-        if not valid_types:
-            requested = self.relationship_types if self.relationship_types is not None else "AUTO"
-            raise RuntimeError(
-                f"No valid entity-to-entity relationship types found. "
-                f"Requested: {requested}. "
-                f"Existing entity-to-entity relationship types: {sorted(existing_types)}"
-            )
-
         rel_count = self.graph_store.execute_query(
             f"""
             MATCH (:{entity_label} {{graph_name: $graph_name}})-[r]-(:{entity_label} {{graph_name: $graph_name}})
