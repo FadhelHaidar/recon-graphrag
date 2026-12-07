@@ -68,14 +68,6 @@ def _format_tantivy_query(query_text: str) -> str:
 class MemgraphGraphStore(BaseGraphStore):
     """Memgraph backend backed by a Bolt-compatible driver (e.g., neo4j.Driver)."""
 
-    def __init__(
-        self,
-        driver: neo4j.Driver,
-        database: Optional[str] = None,  # noqa: UP045 - public signature compatibility
-    ):
-        self._driver = driver
-        self._database = database
-
     @property
     def driver(self) -> neo4j.Driver:
         """Return the underlying driver for advanced Memgraph integrations.
@@ -975,11 +967,6 @@ class MemgraphGraphStore(BaseGraphStore):
         return self.execute_query(
             COMMUNITY_REPORTS_BY_KEY_QUERY,
             {"keys": keys, "graph_name": graph_name, "top_k": top_k},
-        )
-
-    def backfill_descriptions(self) -> None:
-        self.execute_query(
-            "MATCH (e:__Entity__) WHERE e.description IS NULL SET e.description = ''"
         )
 
     def _extra_validation_count_queries(self) -> dict[str, str]:

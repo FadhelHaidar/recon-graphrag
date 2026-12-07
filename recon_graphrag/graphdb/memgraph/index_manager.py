@@ -10,45 +10,23 @@ These are not MAGE modules; they are built into the Memgraph engine.
 
 from __future__ import annotations
 
-import logging
-from typing import NoReturn, Optional
+from typing import NoReturn
 
-from recon_graphrag.embeddings.base import BaseEmbedder
 from recon_graphrag.graphdb._community_publication import (
     verify_memgraph_community_generation_constraint,
 )
-from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.graphdb.cypher import (
     escape_cypher_identifier,
 )
+from recon_graphrag.graphdb.index_manager import _BaseIndexManager
 from recon_graphrag.graphdb.memgraph.entity_resolution import _MemgraphEntityResolver
-from recon_graphrag.models.types import IndexConfig
-
-logger = logging.getLogger(__name__)
 
 
-class IndexManager:
+class IndexManager(_BaseIndexManager):
     """Create indexes for the Memgraph backend."""
 
-    def __init__(
-        self,
-        graph_store: GraphStore,
-        embedder: Optional[BaseEmbedder] = None,
-        embedding_dim: Optional[int] = None,
-        index_config: Optional[IndexConfig] = None,
-    ):
-        self.graph_store = graph_store
-        self.embedder = embedder
-        self.config = index_config or IndexConfig()
-
-        if embedding_dim is not None:
-            self.embedding_dim = embedding_dim
-        elif embedder is not None:
-            from recon_graphrag.embeddings.base import detect_embedding_dim
-
-            self.embedding_dim = detect_embedding_dim(embedder) or 1536
-        else:
-            self.embedding_dim = 1536
+    def _make_resolver(self):
+        return _MemgraphEntityResolver(self.graph_store)
 
     def create_indexes(self):
         """Create the required indexes, reusing compatible existing ones.
@@ -285,16 +263,6 @@ class IndexManager:
             "are never dropped automatically."
         )
 
-    @staticmethod
-    def _raise_if_incompatible(name: str, problems: list[str]) -> None:
-        if not problems:
-            return
-        raise ValueError(
-            f"Index {name!r} already exists with an incompatible definition "
-            f"({'; '.join(problems)}). Call store.drop_indexes() and re-run index "
-            "setup; existing indexes are never dropped automatically."
-        )
-
     def _drop_indexes(self):
         """Drop indexes so they can be recreated with updated settings.
 
@@ -374,9 +342,6 @@ class IndexManager:
                 ) from e
         verify_memgraph_community_generation_constraint(self.graph_store)
 
-    # Labels whose per-graph (graph_name, id) pair must be unique.
-    _UID_LABELS = ("Document", "Chunk", "__Entity__", "Claim")
-
     def _create_uid_constraints(self):
         for label in self._UID_LABELS:
             self._preflight_unique_uids(label)
@@ -396,118 +361,6 @@ class IndexManager:
                     f"'{label}': {e}"
                 ) from e
 
-    def _preflight_unique_uids(self, label: str) -> None:
-        rows = self.graph_store.execute_query(
-            f"""
-            MATCH (n:{label})
-            WITH n.graph_name AS graph_name, n.id AS id, count(*) AS duplicates
-            WHERE duplicates > 1
-            RETURN graph_name, id, duplicates
-            ORDER BY duplicates DESC
-            LIMIT 50
-            """
-        )
-        if rows:
-            dup = rows[0]
-            raise ValueError(
-                f"Cannot create the uid uniqueness constraint for label "
-                f"'{label}': the graph already contains duplicate (graph_name, id) "
-                f"pairs, e.g. graph_name={dup['graph_name']!r}, id={dup['id']!r} "
-                f"with {dup['duplicates']} duplicates. Resolve existing "
-                "duplicates (for example by re-ingesting the affected documents "
-                "after upgrading) before re-running index setup."
-            )
-
-    def _backfill_uids(self, label: str) -> None:
-        self.graph_store.execute_query(
-            f"""
-            MATCH (n:{label})
-            WHERE n.uid IS NULL
-            SET n.uid = toString(size(n.graph_name)) + ':' + n.graph_name + ':' + n.id
-            RETURN count(n) AS backfilled
-            """
-        )
-
-    async def resolve_entities_exact(
-        self,
-        graph_name: str = "entity-graph",
-        resolve_property: str = "name",
-        dry_run: bool = False,
-    ) -> dict:
-        resolver = _MemgraphEntityResolver(self.graph_store)
-        return await resolver.resolve_exact(
-            graph_name=graph_name,
-            resolve_property=resolve_property,
-            dry_run=dry_run,
-        )
-
-    async def resolve_entities_normalized(
-        self,
-        graph_name: str = "entity-graph",
-        resolve_property: str = "name",
-        dry_run: bool = False,
-    ) -> dict:
-        resolver = _MemgraphEntityResolver(self.graph_store)
-        return await resolver.resolve_normalized(
-            graph_name=graph_name,
-            resolve_property=resolve_property,
-            dry_run=dry_run,
-        )
-
-    async def resolve_entities_fuzzy(
-        self,
-        graph_name: str = "entity-graph",
-        resolve_property: str = "name",
-        dry_run: bool = False,
-        merge_threshold: float = 95.0,
-        review_threshold: float = 85.0,
-        max_candidates_per_entity: int = 20,
-    ) -> dict:
-        resolver = _MemgraphEntityResolver(self.graph_store)
-        return await resolver.resolve_fuzzy(
-            graph_name=graph_name,
-            resolve_property=resolve_property,
-            dry_run=dry_run,
-            merge_threshold=merge_threshold,
-            review_threshold=review_threshold,
-            max_candidates_per_entity=max_candidates_per_entity,
-        )
-
-    async def resolve_entities_hybrid(
-        self,
-        graph_name: str = "entity-graph",
-        resolve_property: str = "name",
-        dry_run: bool = False,
-        merge_threshold: float = 95.0,
-        review_threshold: float = 85.0,
-        max_candidates_per_entity: int = 20,
-        aliases: Optional[dict] = None,
-        embedder=None,
-        llm=None,
-        llm_guidance: Optional[str] = None,
-        allow_ai_auto_merge: bool = False,
-        context_properties: Optional[dict[str, list[str]] | list[str]] = None,
-        conflict_properties: Optional[dict[str, list[str]] | list[str]] = None,
-        context_mode: str = "safe_defaults",
-    ) -> dict:
-        resolver = _MemgraphEntityResolver(self.graph_store)
-        return await resolver.resolve_hybrid(
-            graph_name=graph_name,
-            resolve_property=resolve_property,
-            dry_run=dry_run,
-            merge_threshold=merge_threshold,
-            review_threshold=review_threshold,
-            max_candidates_per_entity=max_candidates_per_entity,
-            aliases=aliases,
-            embedder=embedder or self.embedder,
-            llm=llm,
-            llm_guidance=llm_guidance,
-            allow_ai_auto_merge=allow_ai_auto_merge,
-            context_properties=context_properties,
-            conflict_properties=conflict_properties,
-            context_mode=context_mode,
-        )
-
     def verify(self):
         """Print current graph schema info: indexes, node counts, relationship counts."""
         print("\n=== Indexes ===")
@@ -518,18 +371,4 @@ class IndexManager:
         except Exception as exc:
             print(f"  Could not list indexes: {exc}")
 
-        print("\n=== Node Counts ===")
-        counts = self.graph_store.execute_query(
-            "MATCH (n) RETURN labels(n) AS labels, count(*) AS count "
-            "ORDER BY count DESC LIMIT 20"
-        )
-        for rec in counts:
-            print(f"  {rec['labels']}: {rec['count']}")
-
-        print("\n=== Relationship Counts ===")
-        rels = self.graph_store.execute_query(
-            "MATCH ()-[r]->() RETURN type(r) AS type, count(*) AS count "
-            "ORDER BY count DESC LIMIT 20"
-        )
-        for rec in rels:
-            print(f"  {rec['type']}: {rec['count']}")
+        self._print_graph_counts()

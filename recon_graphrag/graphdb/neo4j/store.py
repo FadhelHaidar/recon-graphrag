@@ -53,14 +53,6 @@ def _session_config(database: str | None) -> dict[str, object]:
 class Neo4jGraphStore(BaseGraphStore):
     """Neo4j backend backed by the official Neo4j driver."""
 
-    def __init__(
-        self,
-        driver: neo4j.Driver,
-        database: Optional[str] = None,  # noqa: UP045 - public signature compatibility
-    ):
-        self._driver = driver
-        self._database = database
-
     @property
     def driver(self) -> neo4j.Driver:
         """Return the underlying neo4j.Driver for advanced Neo4j integrations.
@@ -958,7 +950,3 @@ class Neo4jGraphStore(BaseGraphStore):
             {"keys": keys, "graph_name": graph_name, "top_k": top_k},
         )
 
-    def backfill_descriptions(self) -> None:
-        self.execute_query(
-            "MATCH (e:__Entity__) WHERE e.description IS NULL SET e.description = ''"
-        )

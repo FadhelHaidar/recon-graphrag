@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from typing import Any, LiteralString, Protocol, cast
+from typing import Any, LiteralString, Optional, Protocol, cast
 from uuid import uuid4
 
 import neo4j
@@ -186,6 +186,14 @@ def replacement_transaction(store: Any) -> Iterator[QueryExecutor]:
 class BaseGraphStore:
     """Mixin for graph-store methods that are identical across backends."""
 
+    def __init__(
+        self,
+        driver: neo4j.Driver,
+        database: Optional[str] = None,  # noqa: UP045 - public signature compatibility
+    ):
+        self._driver = driver
+        self._database = database
+
     def execute_query(self, query: str, parameters: dict | None = None) -> list[dict]:
         raise NotImplementedError
 
@@ -205,6 +213,11 @@ class BaseGraphStore:
         # relationship once per direction, so it counts self-loops twice.
         return self._count(
             "MATCH (:__Entity__)-[r]->(:__Entity__) RETURN count(r) AS cnt"
+        )
+
+    def backfill_descriptions(self) -> None:
+        self.execute_query(
+            "MATCH (e:__Entity__) WHERE e.description IS NULL SET e.description = ''"
         )
 
     def validate_graph_build(self) -> dict:
