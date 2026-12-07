@@ -84,7 +84,6 @@ class JsonlUsageSink:
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        self._lock = False
 
     def __call__(self, event: TokenUsageEvent) -> None:
         line = json.dumps(event.to_dict(), ensure_ascii=True)

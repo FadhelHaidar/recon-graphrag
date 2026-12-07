@@ -8,12 +8,11 @@ and a thread-safe in-memory ledger with optional JSONL persistence.
 from __future__ import annotations
 
 import contextvars
-import json
 import logging
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from typing import Any, Callable, Optional
 
 from recon_graphrag.llm.base import BaseLLM, LLMResponse
@@ -36,16 +35,7 @@ class TokenUsageEvent:
     latency_ms: int
 
     def to_dict(self) -> dict:
-        return {
-            "ts": self.ts,
-            "run_id": self.run_id,
-            "stage": self.stage,
-            "model": self.model,
-            "input_tokens": self.input_tokens,
-            "output_tokens": self.output_tokens,
-            "estimated": self.estimated,
-            "latency_ms": self.latency_ms,
-        }
+        return asdict(self)
 
 
 @dataclass
@@ -66,14 +56,16 @@ class TokenTotals:
         if event.estimated:
             self.estimated_calls += 1
 
+    def merge(self, other: TokenTotals) -> None:
+        """Add the totals of ``other`` into this object."""
+        self.calls += other.calls
+        self.input_tokens += other.input_tokens
+        self.output_tokens += other.output_tokens
+        self.total_tokens += other.total_tokens
+        self.estimated_calls += other.estimated_calls
+
     def to_dict(self) -> dict:
-        return {
-            "calls": self.calls,
-            "input_tokens": self.input_tokens,
-            "output_tokens": self.output_tokens,
-            "total_tokens": self.total_tokens,
-            "estimated_calls": self.estimated_calls,
-        }
+        return asdict(self)
 
 
 # Context-scoped observability state.
@@ -83,14 +75,6 @@ _current_stage: contextvars.ContextVar[str] = contextvars.ContextVar(
 _current_run_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
     "observability_run_id", default=None
 )
-
-
-@dataclass
-class _ScopeToken:
-    """Holder for contextvar reset tokens."""
-
-    stage: contextvars.Token[str] | None = None
-    run_id: contextvars.Token[Optional[str]] | None = None
 
 
 class token_stage:
@@ -183,11 +167,7 @@ class TokenUsageLedger:
             totals = TokenTotals()
             stage_dict: dict[str, dict] = {}
             for stage, stage_totals in stages.items():
-                totals.calls += stage_totals.calls
-                totals.input_tokens += stage_totals.input_tokens
-                totals.output_tokens += stage_totals.output_tokens
-                totals.total_tokens += stage_totals.total_tokens
-                totals.estimated_calls += stage_totals.estimated_calls
+                totals.merge(stage_totals)
                 stage_dict[stage] = stage_totals.to_dict()
             return {
                 "run_id": run_id,
@@ -197,30 +177,17 @@ class TokenUsageLedger:
 
     def rollup(self) -> dict:
         with self._lock:
-            run_ids = list(self._data.keys())
-        totals = TokenTotals()
-        stages: dict[str, TokenTotals] = {}
-        for run_id in run_ids:
-            summary = self.run_summary(run_id)
-            if summary is None:
-                continue
-            run_totals = summary["totals"]
-            totals.calls += run_totals["calls"]
-            totals.input_tokens += run_totals["input_tokens"]
-            totals.output_tokens += run_totals["output_tokens"]
-            totals.total_tokens += run_totals["total_tokens"]
-            totals.estimated_calls += run_totals["estimated_calls"]
-            for stage, stage_dict in summary["stages"].items():
-                stage_totals = stages.setdefault(stage, TokenTotals())
-                stage_totals.calls += stage_dict["calls"]
-                stage_totals.input_tokens += stage_dict["input_tokens"]
-                stage_totals.output_tokens += stage_dict["output_tokens"]
-                stage_totals.total_tokens += stage_dict["total_tokens"]
-                stage_totals.estimated_calls += stage_dict["estimated_calls"]
+            totals = TokenTotals()
+            stages: dict[str, TokenTotals] = {}
+            for run_stages in self._data.values():
+                for stage, stage_totals in run_stages.items():
+                    totals.merge(stage_totals)
+                    stages.setdefault(stage, TokenTotals()).merge(stage_totals)
+            runs = len(self._data)
         return {
-            "runs": len(run_ids),
+            "runs": runs,
             "totals": totals.to_dict(),
-            "stages": {stage: totals.to_dict() for stage, totals in stages.items()},
+            "stages": {stage: total.to_dict() for stage, total in stages.items()},
         }
 
     def reset(self) -> None:
@@ -315,17 +282,15 @@ class UsageTrackingLLM:
                 prompt, response.content
             )
         else:
+            input_tokens = usage.request_tokens
+            output_tokens = usage.response_tokens
             estimated = False
-            if usage.request_tokens is None:
+            if input_tokens is None:
                 input_tokens = _estimate_one(prompt)
                 estimated = True
-            else:
-                input_tokens = usage.request_tokens
-            if usage.response_tokens is None:
+            if output_tokens is None:
                 output_tokens = _estimate_one(response.content)
                 estimated = True
-            else:
-                output_tokens = usage.response_tokens
         event = TokenUsageEvent(
             ts=time.time(),
             run_id=run_id,

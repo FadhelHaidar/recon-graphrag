@@ -97,12 +97,7 @@ class OpenAIChatLLM:
         return _openai_chat_response_to_llm_response(response)
 
     async def aclose(self) -> None:
-        close = getattr(self.client, "close", None)
-        if callable(close):
-            close()
-        async_close = getattr(self.async_client, "close", None)
-        if inspect.iscoroutinefunction(async_close):
-            await async_close()
+        await _aclose_clients(self.client, self.async_client)
 
     def _provider_error(self, exc: Exception) -> Exception:
         if not self.azure or not _is_azure_deployment_not_found(exc):
@@ -172,6 +167,16 @@ def _create_openrouter_llm(**kwargs: Any) -> BaseLLM:
     return OpenAIChatLLM(**kwargs)
 
 
+async def _aclose_clients(sync_client: Any, async_client: Any) -> None:
+    """Close a provider's synchronous and asynchronous clients."""
+    close = getattr(sync_client, "close", None)
+    if callable(close):
+        close()
+    async_close = getattr(async_client, "close", None)
+    if inspect.iscoroutinefunction(async_close):
+        await async_close()
+
+
 class AnthropicLLM:
     """Anthropic Claude chat adapter."""
 
@@ -219,12 +224,7 @@ class AnthropicLLM:
         return _anthropic_response_to_llm_response(response)
 
     async def aclose(self) -> None:
-        close = getattr(self.client, "close", None)
-        if callable(close):
-            close()
-        async_close = getattr(self.async_client, "close", None)
-        if inspect.iscoroutinefunction(async_close):
-            await async_close()
+        await _aclose_clients(self.client, self.async_client)
 
 
 def _openai_chat_response_to_llm_response(response: Any) -> LLMResponse:
@@ -262,7 +262,6 @@ def _openai_chat_response_to_llm_response(response: Any) -> LLMResponse:
     if getattr(message, "refusal", None):
         finish_reason = "refusal"
     return LLMResponse(content=content, usage=usage, finish_reason=finish_reason)
-
 
 
 def _is_azure_deployment_not_found(exc: Exception) -> bool:
@@ -310,7 +309,8 @@ def _ollama_chat_response_to_llm_response(response: Any) -> LLMResponse:
         else None
     )
     return LLMResponse(
-        content=content, usage=usage,
+        content=content,
+        usage=usage,
         finish_reason=_response_value(response, "done_reason"),
     )
 
@@ -329,7 +329,8 @@ def _anthropic_response_to_llm_response(response: Any) -> LLMResponse:
             total_tokens=response.usage.input_tokens + response.usage.output_tokens,
         )
     return LLMResponse(
-        content=content, usage=usage,
+        content=content,
+        usage=usage,
         finish_reason=getattr(response, "stop_reason", None),
     )
 
