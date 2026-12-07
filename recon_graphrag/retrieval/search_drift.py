@@ -38,6 +38,7 @@ from recon_graphrag.observability import (
     usage_snapshot,
 )
 from recon_graphrag.retrieval.citations import (
+    _dedupe_citations,
     resolve_chunk_citations,
     resolve_reference_citations,
 )
@@ -56,7 +57,10 @@ from recon_graphrag.retrieval.graph_evidence import (
 )
 from recon_graphrag.retrieval.hybrid import HybridEntityRetriever, HybridRanker
 from recon_graphrag.retrieval.mixed_context import MixedContextBuilder
-from recon_graphrag.retrieval.search_local import _source_chunk_ids_from_result
+from recon_graphrag.retrieval.search_local import (
+    _format_entity_context,
+    _source_chunk_ids_from_result,
+)
 from recon_graphrag.utils.tokens import (
     ApproximateTokenCounter,
     PackItem,
@@ -862,8 +866,6 @@ class DriftSearchRetriever:
             action.citations = mixed.citations
             local_context = mixed.context
         else:
-            from recon_graphrag.retrieval.search_local import _format_entity_context
-
             chunk_ids = _source_chunk_ids_from_result(retriever_result)
             if chunk_ids:
                 try:
@@ -931,7 +933,7 @@ class DriftSearchRetriever:
                         self.graph_name,
                         action.references,
                     )
-                    action.citations = self._dedupe_citations(
+                    action.citations = _dedupe_citations(
                         action.citations + ref_citations
                     )
                 except Exception:
@@ -1232,8 +1234,6 @@ class DriftSearchRetriever:
             ranker=ranker,
             alpha=alpha,
         )
-
-        from recon_graphrag.retrieval.search_local import _format_entity_context
 
         entity_context = _format_entity_context(retriever_result, drift=True)
         graph = {}
@@ -1623,23 +1623,6 @@ class DriftSearchRetriever:
                                 refs.append(ref)
 
         return refs
-
-    @staticmethod
-    def _dedupe_citations(citations: list) -> list:
-        seen: set[tuple[str, str, int | None, int | None]] = set()
-        deduped = []
-        for citation in citations:
-            key = (
-                citation.document_id,
-                citation.chunk_id,
-                citation.page_start,
-                citation.page_end,
-            )
-            if key not in seen:
-                seen.add(key)
-                deduped.append(citation)
-        return deduped
-
 
     @staticmethod
     def _build_trace(state: DriftQueryState) -> dict:

@@ -287,6 +287,23 @@ def _clean_metadata(value) -> dict:
     }
 
 
+def _dedupe_citations(citations: list[Citation]) -> list[Citation]:
+    """Drop citations that repeat the same document, chunk, and page range."""
+    seen: set[tuple[str, str, int | None, int | None]] = set()
+    result: list[Citation] = []
+    for citation in citations:
+        key = (
+            citation.document_id,
+            citation.chunk_id,
+            citation.page_start,
+            citation.page_end,
+        )
+        if key not in seen:
+            seen.add(key)
+            result.append(citation)
+    return result
+
+
 def format_citation_metadata(
     citations: list[Citation],
     metadata_keys: list[str] | None = None,

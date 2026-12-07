@@ -197,10 +197,11 @@ class LocalSearchRetriever:
                 len(citations),
                 int((time.monotonic() - start) * 1000),
             )
-            context = self._format_context(
+            context = _format_entity_context(
                 retriever_result,
                 citations=citations if synthesize_citation_metadata else None,
                 citation_metadata_keys=synthesis_metadata_keys,
+                top_k_relationships=self.top_k_relationships,
             )
             graph = (
                 await self._graph_evidence(retriever_result=retriever_result)
@@ -368,21 +369,6 @@ class LocalSearchRetriever:
             citations=mixed.citations,
             metadata={**metadata, **({"citation_warnings": mixed.citation_warnings} if mixed.citation_warnings else {})},
             graph=graph,
-        )
-
-    def _format_context(
-        self,
-        retriever_result,
-        *,
-        citations: list[Citation] | None = None,
-        citation_metadata_keys: list[str] | None = None,
-    ) -> str:
-        """Format retriever results into a context string for the LLM."""
-        return _format_entity_context(
-            retriever_result,
-            citations=citations,
-            citation_metadata_keys=citation_metadata_keys,
-            top_k_relationships=self.top_k_relationships,
         )
 
     def _resolve_citations(self, retriever_result):

@@ -14,6 +14,7 @@ from recon_graphrag.embeddings.base import BaseEmbedder
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.models.artifacts import Citation
 from recon_graphrag.retrieval.citations import (
+    _dedupe_citations,
     format_citation_metadata,
     resolve_chunk_citations,
     resolve_reference_citations,
@@ -346,7 +347,7 @@ class MixedContextBuilder:
                 citation_warnings.append({
                     "code": "citation_resolution_failed", "stage": "reference"
                 })
-        citations = self._dedupe_citations(citations)
+        citations = _dedupe_citations(citations)
 
         if synthesize_citation_metadata:
             citation_lines = format_citation_metadata(
@@ -635,23 +636,6 @@ class MixedContextBuilder:
             truncated_item_ids=packed.truncated_item_ids + extra.truncated_item_ids,
         )
         return merged, overflow - extra.used_tokens
-
-    @staticmethod
-    def _dedupe_citations(citations: list[Citation]) -> list[Citation]:
-        seen: set[tuple[str, str, int | None, int | None]] = set()
-        result: list[Citation] = []
-        for citation in citations:
-            key = (
-                citation.document_id,
-                citation.chunk_id,
-                citation.page_start,
-                citation.page_end,
-            )
-            if key not in seen:
-                seen.add(key)
-                result.append(citation)
-        return result
-
 
     # Rendering
     @staticmethod
