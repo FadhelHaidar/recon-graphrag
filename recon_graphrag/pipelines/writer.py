@@ -93,6 +93,13 @@ _ENTITY_PROPERTIES_RESERVED = _SDK_OWNED_KEYS | {
 }
 _RELATIONSHIP_PROPERTIES_RESERVED = _SDK_OWNED_KEYS | {"descriptions"}
 
+# Identity probe shared by the reference and ambiguity checks.
+_ENTITY_ID_LOOKUP_QUERY = """
+UNWIND $entity_ids AS id
+MATCH (e:__Entity__ {id: id, graph_name: $graph_name})
+RETURN e.id AS id
+"""
+
 
 @dataclass
 class _DocumentState:
@@ -415,10 +422,10 @@ class CypherGraphWriter:
             row["id"]
             for row in self.graph_store.execute_query(
                 """
-                MATCH (d:Document {id: $document_id, graph_name: $graph_name})
-                MATCH (c:Chunk {graph_name: $graph_name})-[:PART_OF]->(d)
-                RETURN c.id AS id
-                """,
+                    MATCH (d:Document {id: $document_id, graph_name: $graph_name})
+                    MATCH (c:Chunk {graph_name: $graph_name})-[:PART_OF]->(d)
+                    RETURN c.id AS id
+                    """,
                 {
                     "graph_name": graph_document.document.graph_name,
                     "document_id": graph_document.document.id,
@@ -959,11 +966,7 @@ class CypherGraphWriter:
         return {
             row["id"]
             for row in self.graph_store.execute_query(
-                """
-                UNWIND $entity_ids AS id
-                MATCH (e:__Entity__ {id: id, graph_name: $graph_name})
-                RETURN e.id AS id
-                """,
+                _ENTITY_ID_LOOKUP_QUERY,
                 {"graph_name": graph_name, "entity_ids": entity_ids},
             )
         }
@@ -974,17 +977,7 @@ class CypherGraphWriter:
         params = {"graph_name": document.graph_name, "document_id": document.id}
 
         state = _DocumentState(
-            chunk_ids=[
-                row["id"]
-                for row in self.graph_store.execute_query(
-                    """
-                    MATCH (d:Document {id: $document_id, graph_name: $graph_name})
-                    MATCH (c:Chunk {graph_name: $graph_name})-[:PART_OF]->(d)
-                    RETURN c.id AS id
-                    """,
-                    params,
-                )
-            ],
+            chunk_ids=self._read_prior_chunk_ids(graph_document),
             evidence=list(
                 self.graph_store.execute_query(
                     """
@@ -1170,11 +1163,7 @@ class CypherGraphWriter:
             return
         rows = list(
             self.graph_store.execute_query(
-                """
-                UNWIND $entity_ids AS id
-                MATCH (e:__Entity__ {id: id, graph_name: $graph_name})
-                RETURN e.id AS id
-                """,
+                _ENTITY_ID_LOOKUP_QUERY,
                 {"graph_name": graph_name, "entity_ids": entity_ids},
             )
         )
