@@ -891,24 +891,21 @@ won Best Picture. Nolan is known for complex narratives and practical effects.
 
 ```json
 {
-  "answer": "Science-fiction films in this corpus share themes of human ambition, exploration of time and space, and emotionally intense musical scores. Directors such as Nolan and Villeneuve, along with composer Hans Zimmer, recur across these works.",
-  "helpfulness": 75,
-  "report_ids": ["1"],
-  "references": [
-    {"target_id": "Hans Zimmer", "target_type": "entity"},
-    {"target_id": "Christopher Nolan", "target_type": "entity"}
+  "points": [
+    {
+      "description": "Science-fiction films in this corpus share themes of human ambition, time, space, and intense scores by Hans Zimmer.",
+      "score": 75,
+      "report_ids": ["1"]
+    }
   ]
 }
 ```
 
-The `answer` is **new text** written by the LLM. It is not a copy of any report.
-The `references` are the LLM's guesses about which strings are valid entity IDs.
+Each point's `description` is a concise claim extracted from the segment, and `report_ids` names the supporting reports from the batch headers.
 
-#### Step 5 — Filter and sort partial answers
+#### Step 5 — Filter and sort scored points
 
-Partial answers with `helpfulness == 0` are discarded. The rest are sorted from
-highest to lowest helpfulness. In this example, the single batch scored 75, so
-it survives.
+Points with `score <= 0` are dropped. Surviving points sort from highest to lowest score. In this example, the point scores `75`, so it survives.
 
 #### Step 6 — Reduce phase: at most one final LLM call
 
