@@ -21,10 +21,7 @@ def build_retrieval_params(
     query_vector: list[float] | None = None,
 ) -> dict[str, Any]:
     """Build Cypher expansion parameters with caller overrides."""
-    params: dict[str, Any] = {
-        "rel_limit": top_k_relationships,
-        "source_limit": top_k_sources,
-    }
+    params: dict[str, Any] = {"rel_limit": top_k_relationships, "source_limit": top_k_sources}
     if query_vector:
         params["query_vector"] = query_vector
     params.update(query_params or {})
@@ -53,10 +50,22 @@ def build_hybrid_retriever(
     )
 
 
-def extract_json_object(
-    content: str, *, raise_on_missing: bool = False
-) -> dict:
-    """Extract the first JSON object from a response with surrounding prose."""
+def extract_entity_matches(retriever_result: Any) -> tuple[list[dict], list[dict]]:
+    """Extract ranked entity matches and raw context rows from a retrieval result."""
+    entity_matches: list[dict] = []
+    entity_context_rows: list[dict] = []
+    for item in retriever_result.items if retriever_result else ():
+        content = item.content
+        if not isinstance(content, dict):
+            continue
+        entity_context_rows.append(content)
+        entity_id = content.get("entity_id") or content.get("title", "")
+        entity_matches.append({"id": entity_id, "score": content.get("score", 0.0)})
+    return entity_matches, entity_context_rows
+
+
+def extract_json_object(content: str, *, raise_on_missing: bool = False) -> dict:
+    """Extract the first JSON object from a response containing surrounding prose."""
     decoder = json.JSONDecoder()
     for match in re.finditer(r"\{", content):
         try:
@@ -71,7 +80,7 @@ def extract_json_object(
 
 
 def filter_typed_references(raw_refs: Any) -> list[dict]:
-    """Validate and keep reference dictionaries with allowed target types."""
+    """Keep reference dicts with non-empty target IDs and allowed target types."""
     if not isinstance(raw_refs, list):
         return []
     refs: list[dict] = []
@@ -106,7 +115,7 @@ def extract_report_json_refs(report_json: str | None) -> list[dict]:
 
 
 def extract_report_text_refs(report_text: str) -> list[dict]:
-    """Parse typed references from rendered report text [refs: ...] blocks."""
+    """Parse typed references from ``[refs: ...]`` blocks in rendered report text."""
     refs: list[dict] = []
     if not report_text:
         return refs
@@ -116,8 +125,7 @@ def extract_report_text_refs(report_text: str) -> list[dict]:
             if ":" not in entry:
                 continue
             target_type, target_id = entry.split(":", 1)
-            target_type = target_type.strip()
-            target_id = target_id.strip()
+            target_type, target_id = target_type.strip(), target_id.strip()
             if target_id and target_type in ALLOWED_REFERENCE_TYPES:
                 refs.append({"target_id": target_id, "target_type": target_type})
     return refs

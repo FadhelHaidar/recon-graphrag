@@ -1,0 +1,133 @@
+"""Neo4j APOC-backed entity resolution implementation."""
+
+from __future__ import annotations
+
+from recon_graphrag.graphdb._provenance import build_uid, raw_descriptions
+from recon_graphrag.graphdb.cypher import escape_cypher_identifier
+from recon_graphrag.graphdb.store_base import QueryExecutor
+from recon_graphrag.resolution.base import BaseEntityResolver
+from recon_graphrag.resolution.candidates import _EntityRecord, _first_property_value
+
+_STRUCTURAL_REL_TYPES = ("FROM_CHUNK", "SUBJECT_OF", "IN_COMMUNITY")
+
+
+class Neo4jEntityResolver(BaseEntityResolver):
+    """Merge duplicate Neo4j __Entity__ nodes using APOC node refactoring."""
+
+    _node_id_fn = "elementId"
+    _default_node_id = ""
+    _merge_log_prefix = "Neo4j merge group"
+
+    def _preflight(self, *, dry_run: bool) -> dict | None:
+        if dry_run:
+            return None
+        try:
+            self.graph_store.execute_query("RETURN apoc.version() AS version")
+        except Exception as exc:
+            return {
+                "skipped": True, "reason": f"APOC is unavailable: {exc}",
+                "merged_groups": 0, "merged_nodes": 0, "candidate_groups": 0,
+                "review_groups": [], "signals": {"apoc": "unavailable"},
+            }
+        return None
+
+    def _merge_group_in_tx(self, group: list[_EntityRecord], resolve_property: str, executor: QueryExecutor) -> bool:
+        sorted_group = sorted(group, key=lambda e: len(e.resolve_value) if e.resolve_value else 0, reverse=True)
+        node_ids = [e.node_id for e in sorted_group]
+        canonical_eid = sorted_group[0].entity_id if sorted_group else ""
+        canon_props = sorted_group[0].properties if sorted_group else {}
+        canonical_name = sorted_group[0].resolve_value if sorted_group else ""
+        aliases = list({e.resolve_value for e in group if e.resolve_value and e.resolve_value != canonical_name})
+
+        result = executor.execute_query(
+            f"""
+            MATCH (n) WHERE elementId(n) IN $node_ids
+            OPTIONAL MATCH (n)-[r]-() WHERE NOT type(r) IN $structural_rel_types
+            WITH n, r ORDER BY apoc.coll.indexOf($node_ids, elementId(n))
+            WITH collect(DISTINCT n) AS nodes, collect(DISTINCT r) AS rels
+            FOREACH (n IN nodes |
+                SET n.descriptions = CASE WHEN n.descriptions = [] THEN null ELSE n.descriptions END,
+                    n.description_sources = CASE WHEN n.description_sources = [] THEN null ELSE n.description_sources END)
+            FOREACH (r IN rels |
+                SET r.descriptions = CASE WHEN r.descriptions = [] THEN null ELSE r.descriptions END,
+                    r.description_sources = CASE WHEN r.description_sources = [] THEN null ELSE r.description_sources END,
+                    r.strength_sources = CASE WHEN r.strength_sources = [] THEN null ELSE r.strength_sources END,
+                    r.source_chunk_ids = CASE WHEN r.source_chunk_ids = [] THEN null ELSE r.source_chunk_ids END)
+            WITH nodes
+            CALL apoc.refactor.mergeNodes(
+                nodes,
+                {{properties: {{uid: 'discard', id: 'discard', graph_name: 'discard',
+                  title: 'discard', created: 'discard', updated: 'discard',
+                  embedding_content_fingerprint: 'discard', embedding_model_fingerprint: 'discard', `.*`: 'combine'}},
+                  mergeRels: true}}
+            ) YIELD node
+            SET node.{escape_cypher_identifier(resolve_property)} = $canonical_name,
+                node.id = $canonical_entity_id, node.uid = $canonical_uid, node.graph_name = $canonical_graph_name,
+                node.canonical_key = coalesce($canonical_key, node.canonical_key),
+                node.human_readable_id = coalesce($canonical_readable_id, node.human_readable_id),
+                node.embedding = null, node.embedding_input_fingerprint = null,
+                node.embedding_content_fingerprint = null, node.embedding_model_fingerprint = null
+            WITH node
+            OPTIONAL MATCH (c:Claim {{graph_name: $canonical_graph_name}})
+            WHERE c.object_entity_id IN $losing_entity_ids
+            WITH node, collect(c) AS claims
+            FOREACH (c IN claims | SET c.object_entity_id = $canonical_entity_id)
+            WITH node
+            OPTIONAL MATCH (node)-[self_r]->(node) WHERE NOT type(self_r) IN $structural_rel_types
+            WITH node, collect(DISTINCT self_r) AS self_rels
+            FOREACH (sr IN self_rels | DELETE sr)
+            RETURN elementId(node) AS merged_id
+            """,
+            {
+                "node_ids": node_ids, "structural_rel_types": list(_STRUCTURAL_REL_TYPES),
+                "canonical_entity_id": canonical_eid, "losing_entity_ids": [e.entity_id for e in sorted_group[1:]],
+                "canonical_uid": build_uid(sorted_group[0].graph_name, canonical_eid),
+                "canonical_graph_name": sorted_group[0].graph_name,
+                "canonical_key": _first_property_value(canon_props.get("canonical_key")),
+                "canonical_readable_id": _first_property_value(canon_props.get("human_readable_id")),
+                "canonical_name": canonical_name,
+            },
+        )
+        if result and (merged_id := result[0].get("merged_id")):
+            executor.execute_query(
+                """
+                MATCH (n) WHERE elementId(n) = $node_id
+                SET n.description_sources = apoc.convert.toList(n.description_sources)
+                WITH n
+                MATCH (n)-[r]-() WHERE NOT type(r) IN $structural_rel_types
+                SET r.source_chunk_ids = apoc.convert.toList(r.source_chunk_ids),
+                    r.description_sources = apoc.convert.toList(r.description_sources),
+                    r.strength_sources = apoc.convert.toList(r.strength_sources)
+                WITH DISTINCT r, apoc.coll.toSet(apoc.convert.toList(r.source_chunk_ids)) AS chunks,
+                     [d IN apoc.coll.toSet(CASE WHEN r.descriptions IS NOT NULL THEN apoc.convert.toList(r.descriptions) ELSE apoc.convert.toList(r.description) END)
+                      WHERE d IS NOT NULL AND trim(toString(d)) <> ''] AS descriptions
+                SET r.source_chunk_ids = chunks, r.observation_count = size(chunks), r.weight = toFloat(size(chunks)),
+                    r.strength = apoc.coll.max(apoc.convert.toList(r.strength)), r.descriptions = descriptions,
+                    r.description = apoc.text.join(descriptions, '\n'),
+                    r.description_summary_status = null, r.description_input_fingerprint = null,
+                    r.description_summary_error = null, r.description_summary_updated = null, r.description_summary_fallback = true
+                """,
+                {"node_id": merged_id, "structural_rel_types": list(_STRUCTURAL_REL_TYPES)},
+            )
+            if summary := self._merge_summaries.get(canonical_eid):
+                executor.execute_query(
+                    """
+                    MATCH (n) WHERE elementId(n) = $node_id
+                    SET n.descriptions = $descriptions, n.description = $description,
+                        n.embedding_input_fingerprint = null, n.observation_count = size($descriptions),
+                        n.description_input_fingerprint = null, n.description_summary_status = null,
+                        n.description_summary_error = null, n.description_summary_updated = null,
+                        n.description_summary_fallback = $fallback
+                    """,
+                    {
+                        "node_id": merged_id,
+                        "descriptions": list(dict.fromkeys(t for e in sorted_group for t in raw_descriptions(e.properties) if t)),
+                        "description": summary["description"], "fallback": summary["description_summary_fallback"],
+                    },
+                )
+            if aliases:
+                executor.execute_query(
+                    "MATCH (n) WHERE elementId(n) = $node_id SET n.aliases = coalesce(n.aliases, []) + $aliases RETURN n",
+                    {"node_id": merged_id, "aliases": aliases},
+                )
+        return bool(result)

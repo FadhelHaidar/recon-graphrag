@@ -5,10 +5,11 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from typing import Any, LiteralString, Optional, Protocol, cast
+from typing import TYPE_CHECKING, Any, LiteralString, Optional, Protocol, cast
 from uuid import uuid4
 
-import neo4j
+if TYPE_CHECKING:
+    import neo4j
 
 from recon_graphrag.graphdb.cypher import escape_cypher_identifier
 from recon_graphrag.graphdb.queries import (
@@ -26,7 +27,12 @@ WRITE_RETRY_ATTEMPTS = 3
 WRITE_RETRY_DELAY_SECONDS = 0.05
 _ENTITY_SEARCH_EXPANSION_CAP = 1000
 _COMMUNITY_REPORT_SEARCH_EXPANSION_CAP = 500
-_SEARCH_RETRY_ERRORS = (neo4j.exceptions.Neo4jError, neo4j.exceptions.DriverError)
+
+
+def _search_retry_errors() -> tuple[type[BaseException], ...]:
+    import neo4j.exceptions
+
+    return (neo4j.exceptions.Neo4jError, neo4j.exceptions.DriverError)
 
 _VECTOR_FRESHNESS_CONDITION = (
     "(row.content_fingerprint IS NULL OR n.embedding_input_fingerprint IS NULL "
@@ -215,7 +221,7 @@ class BaseGraphStore:
         logger.debug("%s expanding %s target=%d initial_width=%d scoped_matches=%d", log_label, log_context, target, initial_width, _unique_search_row_count(first_rows, key_fields))
         try:
             wider = self.execute_query(query, {**params, width_param: cap, "top_k": cap})
-        except _SEARCH_RETRY_ERRORS as exc:
+        except _search_retry_errors() as exc:
             if first_rows:
                 logger.warning("%s retry failed %s; returning %d first-round rows", log_label, log_context, len(first_rows), exc_info=True)
                 return first_rows

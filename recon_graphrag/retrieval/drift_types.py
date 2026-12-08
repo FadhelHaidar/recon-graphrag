@@ -1,4 +1,4 @@
-"""Data types for iterative DRIFT search."""
+"""Data types and configuration for iterative DRIFT search."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from recon_graphrag.retrieval.community_levels import CommunityLevelSelector
 
 @dataclass
 class DriftAction:
-    """One step in the DRIFT traversal tree."""
+    """One node in the DRIFT traversal tree."""
 
     id: str
     parent_id: str | None = None
@@ -23,13 +23,12 @@ class DriftAction:
     follow_ups: list[str] = field(default_factory=list)
     references: list[dict] = field(default_factory=list)
     report_ids: list[str] = field(default_factory=list)
-    # Structured evidence for this action; {} when graph inclusion is disabled.
     graph: dict = field(default_factory=dict)
 
 
 @dataclass
 class DriftQueryState:
-    """Accumulated state of a DRIFT search."""
+    """Accumulated state across one DRIFT search invocation."""
 
     query: str = ""
     primer_reports: list[dict] = field(default_factory=list)
@@ -38,8 +37,6 @@ class DriftQueryState:
     total_llm_calls: int = 0
     phase_tokens: dict = field(default_factory=dict)
     failures: list[str | dict[str, str]] = field(default_factory=list)
-    # Wall-clock milliseconds per phase; metadata only, never used for control flow.
-    # Trails `failures` so existing positional construction stays valid.
     phase_ms: dict = field(default_factory=dict)
 
 
@@ -56,7 +53,6 @@ class DriftSearchConfig:
     reduce_budget_tokens: int = 12000
     use_hyde: bool = True
     primer_folds: int = 1
-    action_use_mixed_context: bool = True
     action_mixed_context_tokens: int = 12000
 
     def __post_init__(self) -> None:

@@ -1,7 +1,5 @@
 """Memgraph-specific community detection."""
 
-from __future__ import annotations
+from recon_graphrag.communities.memgraph.detection import MemgraphCommunityDetector
 
-from recon_graphrag.communities.memgraph.detection import CommunityDetector
-
-__all__ = ["CommunityDetector"]
+__all__ = ["MemgraphCommunityDetector"]
