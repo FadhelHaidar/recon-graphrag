@@ -8,12 +8,16 @@ from typing import cast
 import neo4j
 import pytest
 
-import recon_graphrag.graphdb.memgraph.entity_resolution as entity_resolution
-from recon_graphrag.graphdb.memgraph.store import (
-    MemgraphGraphStore,
-    _format_tantivy_query,
+from recon_graphrag.communities.factory import create_community_detector
+from recon_graphrag.communities.memgraph.detection import MemgraphCommunityDetector
+from recon_graphrag.graphdb.base import (
+    CommunityStore, GraphReadStore, GraphStore, GraphWriter, IndexStore, QueryStore, SummaryStore, VectorStore,
 )
+from recon_graphrag.graphdb.memgraph.store import MemgraphGraphStore, _format_tantivy_query
+from recon_graphrag.graphdb.writer import CypherGraphWriter
 from recon_graphrag.models.artifacts import CommunityReport
+from recon_graphrag.resolution.factory import create_entity_resolver
+from recon_graphrag.resolution.memgraph.resolver import MemgraphEntityResolver
 
 
 class FakeRecord:
@@ -114,190 +118,25 @@ def test_execute_query_translates_result(store, fake_driver):
     assert result == [{"cnt": 42}]
 
 
-@pytest.mark.asyncio
-async def test_resolve_entities_hybrid_forwards_full_advanced_parameter_set(
-    store, monkeypatch
-):
-    captured = {}
-
-    class CapturingResolver:
-        def __init__(self, graph_store):
-            captured["graph_store"] = graph_store
-
-        async def resolve_hybrid(self, **kwargs):
-            captured["kwargs"] = kwargs
-            return {"strategy": "hybrid"}
-
-    monkeypatch.setattr(entity_resolution, "_MemgraphEntityResolver", CapturingResolver)
-    embedder = object()
-    llm = object()
-    aliases = {"Person": {"Bob Iger": ["Robert Iger"]}}
-    context_properties = {"Person": ["description", "birth_date"]}
-    conflict_properties = {"Movie": ["year"]}
-
-    result = await store.resolve_entities_hybrid(
-        graph_name="movie-graph",
-        resolve_property="title",
-        dry_run=True,
-        merge_threshold=91.0,
-        review_threshold=72.0,
-        max_candidates_per_entity=7,
-        aliases=aliases,
-        embedder=embedder,
-        llm=llm,
-        llm_guidance="Use all supplied profile context.",
-        allow_ai_auto_merge=True,
-        context_properties=context_properties,
-        conflict_properties=conflict_properties,
-        context_mode="config_only",
-    )
-
-    assert result == {"strategy": "hybrid"}
-    assert captured["graph_store"] is store
-    assert captured["kwargs"] == {
-        "graph_name": "movie-graph",
-        "resolve_property": "title",
-        "dry_run": True,
-        "merge_threshold": 91.0,
-        "review_threshold": 72.0,
-        "max_candidates_per_entity": 7,
-        "aliases": aliases,
-        "embedder": embedder,
-        "llm": llm,
-        "llm_guidance": "Use all supplied profile context.",
-        "allow_ai_auto_merge": True,
-        "context_properties": context_properties,
-        "conflict_properties": conflict_properties,
-        "context_mode": "config_only",
-    }
+def test_memgraph_store_protocols_and_service_factories(store):
+    assert store.backend_name == "memgraph"
+    for proto in (QueryStore, IndexStore, VectorStore, SummaryStore, CommunityStore, GraphReadStore, GraphStore):
+        assert isinstance(store, proto)
+    writer = CypherGraphWriter(store)
+    assert isinstance(writer, GraphWriter)
+    assert isinstance(create_entity_resolver(store), MemgraphEntityResolver)
+    assert isinstance(create_community_detector(store), MemgraphCommunityDetector)
 
 
-@pytest.mark.asyncio
-async def test_resolve_entities_exact_forwards_basic_parameters(store, monkeypatch):
-    captured = {}
+def test_cypher_writer_persists_with_memgraph_store(store, fake_driver):
+    from recon_graphrag.models.graph import ChunkRecord, DocumentRecord, GraphDocument
 
-    class CapturingResolver:
-        def __init__(self, graph_store):
-            captured["graph_store"] = graph_store
-
-        async def resolve_exact(self, **kwargs):
-            captured["kwargs"] = kwargs
-            return {"strategy": "exact"}
-
-    monkeypatch.setattr(entity_resolution, "_MemgraphEntityResolver", CapturingResolver)
-
-    result = await store.resolve_entities_exact(
-        graph_name="movie-graph",
-        resolve_property="title",
-        dry_run=True,
-    )
-
-    assert result == {"strategy": "exact"}
-    assert captured["graph_store"] is store
-    assert captured["kwargs"] == {
-        "graph_name": "movie-graph",
-        "resolve_property": "title",
-        "dry_run": True,
-    }
-
-
-@pytest.mark.asyncio
-async def test_resolve_entities_normalized_forwards_basic_parameters(store, monkeypatch):
-    captured = {}
-
-    class CapturingResolver:
-        def __init__(self, graph_store):
-            captured["graph_store"] = graph_store
-
-        async def resolve_normalized(self, **kwargs):
-            captured["kwargs"] = kwargs
-            return {"strategy": "normalized"}
-
-    monkeypatch.setattr(entity_resolution, "_MemgraphEntityResolver", CapturingResolver)
-
-    result = await store.resolve_entities_normalized(
-        graph_name="movie-graph",
-        resolve_property="title",
-        dry_run=True,
-    )
-
-    assert result == {"strategy": "normalized"}
-    assert captured["graph_store"] is store
-    assert captured["kwargs"] == {
-        "graph_name": "movie-graph",
-        "resolve_property": "title",
-        "dry_run": True,
-        "conflict_properties": None,
-    }
-
-
-@pytest.mark.asyncio
-async def test_resolve_entities_fuzzy_forwards_fuzzy_parameters(store, monkeypatch):
-    captured = {}
-
-    class CapturingResolver:
-        def __init__(self, graph_store):
-            captured["graph_store"] = graph_store
-
-        async def resolve_fuzzy(self, **kwargs):
-            captured["kwargs"] = kwargs
-            return {"strategy": "fuzzy"}
-
-    monkeypatch.setattr(entity_resolution, "_MemgraphEntityResolver", CapturingResolver)
-
-    result = await store.resolve_entities_fuzzy(
-        graph_name="movie-graph",
-        resolve_property="title",
-        dry_run=True,
-        merge_threshold=91.0,
-        review_threshold=72.0,
-        max_candidates_per_entity=7,
-    )
-
-    assert result == {"strategy": "fuzzy"}
-    assert captured["graph_store"] is store
-    assert captured["kwargs"] == {
-        "graph_name": "movie-graph",
-        "resolve_property": "title",
-        "dry_run": True,
-        "merge_threshold": 91.0,
-        "review_threshold": 72.0,
-        "max_candidates_per_entity": 7,
-    }
-
-
-def test_write_graph_document_delegates_to_writer(store, fake_driver):
-    from recon_graphrag.extraction.types import (
-        ChunkRecord,
-        DocumentRecord,
-        GraphDocument,
-    )
-
-    document = DocumentRecord(
-        id="doc-1",
-        text_hash="hash",
-        graph_name="entity-graph",
-        metadata={},
-    )
+    document = DocumentRecord(id="doc-1", text_hash="hash", graph_name="entity-graph", metadata={})
     chunks = [
-        ChunkRecord(
-            id="chunk-1",
-            document_id="doc-1",
-            text="hello world",
-            index=0,
-            graph_name="entity-graph",
-            metadata={},
-        )
+        ChunkRecord(id="chunk-1", document_id="doc-1", text="hello world", index=0, graph_name="entity-graph", metadata={})
     ]
-    graph_doc = GraphDocument(
-        document=document,
-        chunks=chunks,
-        entities=[],
-        relationships=[],
-        evidence_links=[],
-    )
-
-    result = store.write_graph_document(graph_doc)
+    graph_doc = GraphDocument(document=document, chunks=chunks, entities=[], relationships=[], evidence_links=[])
+    result = CypherGraphWriter(store).write_graph_document(graph_doc)
     assert result["documents"] == 1
     assert result["chunks"] == 1
 
@@ -965,6 +804,8 @@ def test_mark_community_report_failed_sets_status(store, fake_driver):
         "cid": "community:1",
         "level": 0,
         "error": "bad json",
+        "expected_generation": None,
+        "lock_token": params["lock_token"],
     }
 
 
@@ -1111,58 +952,3 @@ def test_fetch_entity_context_custom_query_wins_over_ranking(store, fake_driver)
     query = fake_driver.session_obj.queries[-1]
     assert "RETURN node AS context_row" in query
     assert "source_score" not in query
-
-
-def test_private_detection_entrypoint_matches_the_public_arguments():
-    public = inspect.signature(MemgraphGraphStore.detect_communities).parameters
-    private = inspect.signature(
-        MemgraphGraphStore._detect_communities_with_generation
-    ).parameters
-    assert list(private.values()) == list(public.values())
-
-
-def test_detect_communities_returns_stats_without_the_generation(monkeypatch):
-    import recon_graphrag.communities.memgraph.detection as detection_module
-
-    captured = {}
-
-    class FakeDetector:
-        def __init__(self, graph_store, **kwargs):
-            captured["graph_store"] = graph_store
-            captured["kwargs"] = kwargs
-
-        def _detect_with_generation(self):
-            captured["invoked"] = True
-            return [{"community_id": "c", "level": 0}], "generation-token"
-
-    monkeypatch.setattr(detection_module, "CommunityDetector", FakeDetector)
-    store = MemgraphGraphStore(cast(neo4j.Driver, FakeDriver()))
-
-    result = store.detect_communities("graph-a", max_levels=2)
-
-    assert result == [{"community_id": "c", "level": 0}]
-    assert captured["invoked"] is True
-    assert captured["graph_store"] is store
-    assert captured["kwargs"]["max_levels"] == 2
-    assert captured["kwargs"]["graph_name"] == "graph-a"
-
-
-def test_private_detection_entrypoint_returns_stats_and_generation(monkeypatch):
-    import recon_graphrag.communities.memgraph.detection as detection_module
-
-    class FakeDetector:
-        def __init__(self, graph_store, **kwargs):
-            self.kwargs = kwargs
-
-        def _detect_with_generation(self):
-            return [{"community_id": "c", "level": 0}], "generation-token"
-
-    monkeypatch.setattr(detection_module, "CommunityDetector", FakeDetector)
-    store = MemgraphGraphStore(cast(neo4j.Driver, FakeDriver()))
-
-    stats, generation = store._detect_communities_with_generation(
-        graph_name="graph-a", random_seed=7
-    )
-
-    assert stats == [{"community_id": "c", "level": 0}]
-    assert generation == "generation-token"

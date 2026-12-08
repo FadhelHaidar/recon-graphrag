@@ -128,7 +128,7 @@ async def _run_synthetic_e2e(store, graph_name: str):
         assert community_result.get("embedded_reports", 0) > 0
 
         local_search = LocalSearchRetriever(
-            store, llm, embedder, graph_name=graph_name, use_mixed_context=True
+            store, llm, embedder, graph_name=graph_name
         )
         local_search.answer_prompt = SYNTHETIC_LOCAL_ANSWER_PROMPT
 

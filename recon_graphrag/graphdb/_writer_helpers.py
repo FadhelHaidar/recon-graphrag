@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -23,10 +23,10 @@ _SDK_OWNED_KEYS = frozenset({
     "__recon_write_lock", "embedding_input_fingerprint",
     "embedding_content_fingerprint", "embedding_model_fingerprint", "uid",
 })
-_DOCUMENT_RESERVED = _SDK_OWNED_KEYS | {"text_hash"}
-_CHUNK_RESERVED = _SDK_OWNED_KEYS | {"text", "index"}
-_ENTITY_RESERVED = _SDK_OWNED_KEYS | {"type", "descriptions", "observation_count"}
-_REL_RESERVED = _SDK_OWNED_KEYS | {"descriptions"}
+_DOCUMENT_METADATA_RESERVED = _DOCUMENT_RESERVED = _SDK_OWNED_KEYS | {"text_hash"}
+_CHUNK_METADATA_RESERVED = _CHUNK_RESERVED = _SDK_OWNED_KEYS | {"text", "index"}
+_ENTITY_PROPERTIES_RESERVED = _ENTITY_RESERVED = _SDK_OWNED_KEYS | {"type", "descriptions", "observation_count"}
+_RELATIONSHIP_PROPERTIES_RESERVED = _REL_RESERVED = _SDK_OWNED_KEYS | {"descriptions"}
 _SUMMARY_RESET_FIELDS = (
     "description_summary_status", "description_summary_error",
     "description_summary_updated", "description_summary_fallback",
@@ -128,7 +128,8 @@ def reject_reserved_keys(graph_document: GraphDocument) -> None:
         if offending := sorted({k for m in maps for k in m if k in reserved}):
             raise ValueError(
                 f"{field_path} contains reserved persistence field(s) {', '.join(offending)}; "
-                "these properties are owned by the SDK. Rename application identifiers (e.g. 'external_id')."
+                "these graph properties are owned by the SDK. Supply document identity via metadata['document_id'], "
+                "and rename application identifiers to a nonreserved name such as 'external_id' or 'employee_id', then resubmit."
             )
 
 
@@ -166,15 +167,107 @@ def validate_document_scope(graph_document: GraphDocument) -> None:
             raise ValueError(f"ClaimRecord {claim.id!r} cites Document {claim.source.document_id!r}, expected {doc.id!r}.")
 
 
+def require_relationship_id(
+    value: object,
+    *,
+    graph_name: str,
+    source_id: object,
+    rel_type: object,
+    target_id: object,
+    origin: str,
+) -> None:
+    """Reject missing or whitespace-only relationship IDs."""
+    if isinstance(value, str) and value.strip():
+        return
+    raise ValueError(
+        f"Relationship ({source_id})-[{rel_type}]->({target_id}) in graph {graph_name!r} "
+        f"has an unusable id from a {origin}: {value!r}. "
+        "Reconciling a document replacement needs a nonempty string relationship id."
+    )
+
+
 def validate_incoming_relationship_ids(graph_document: GraphDocument) -> None:
     """Reject missing or whitespace-only relationship IDs before querying."""
     graph_name = graph_document.document.graph_name
     for rel in graph_document.relationships:
-        if not isinstance(rel.id, str) or not rel.id.strip():
-            raise ValueError(
-                f"Relationship ({rel.source_id})-[{rel.type}]->({rel.target_id}) in graph {graph_name!r} "
-                f"has unusable id {rel.id!r}; nonempty string relationship id required."
-            )
+        require_relationship_id(
+            rel.id,
+            graph_name=graph_name,
+            source_id=rel.source_id,
+            rel_type=rel.type,
+            target_id=rel.target_id,
+            origin="submitted relationship",
+        )
+
+
+def validate_stored_relationship_ids(graph_name: str, state: _DocumentState) -> None:
+    """Fail before mutation when an affected stored edge has no usable ID."""
+    for row in state.relationships:
+        require_relationship_id(
+            row.get("id"),
+            graph_name=graph_name,
+            source_id=row.get("source_id"),
+            rel_type=row.get("type"),
+            target_id=row.get("target_id"),
+            origin="stored relationship",
+        )
+
+
+def reject_duplicate_relationship_identities(
+    graph_document: GraphDocument, state: _DocumentState, targets: list[dict[str, Any]],
+) -> None:
+    """Fail rather than collapse two stored edges for one logical key."""
+    graph_name = graph_document.document.graph_name
+    owned = Counter(_relationship_key(row) for row in state.relationships)
+    keyed = Counter(_relationship_key(row) for row in targets if row.get("rel_graph_name") == graph_name)
+    counts = {key: max(owned.get(key, 0), keyed.get(key, 0)) for key in dict.fromkeys([*owned, *keyed])}
+    keys = list(dict.fromkeys([*counts] + [_relationship_key(rel) for rel in graph_document.relationships]))
+    if not (ambiguous := [key for key in keys if counts.get(key, 0) > 1]):
+        return
+    shown = ", ".join(f"({key[0]})-[{key[2]}]->({key[1]}) ({counts[key]} edges)" for key in ambiguous[:5])
+    more = f" and {len(ambiguous) - 5} more" if len(ambiguous) > 5 else ""
+    raise ValueError(
+        f"Relationship identity is ambiguous in graph {graph_name!r}: {shown}{more}. "
+        "The writer does not merge duplicate relationships. Rebuild or deduplicate the affected relationships, then retry."
+    )
+
+
+def reject_relationship_id_collisions(graph_document: GraphDocument, id_rows: list[dict[str, Any]]) -> None:
+    """Fail when one ID identifies more than one logical edge in scope."""
+    graph_name = graph_document.document.graph_name
+    counts_by_id = Counter(row["id"] for row in id_rows)
+    keys_by_id: dict[str, set[tuple[str, str, str]]] = {}
+    for row in id_rows:
+        keys_by_id.setdefault(row["id"], set()).add(_relationship_key(row))
+    incoming: dict[str, set[tuple[str, str, str]]] = {}
+    for rel in graph_document.relationships:
+        incoming.setdefault(rel.id, set()).add(_relationship_key(rel))
+    clashes = [
+        rel.id for rel in graph_document.relationships
+        if any(key != _relationship_key(rel) for key in keys_by_id.get(rel.id, ()))
+        or len(incoming.get(rel.id, ())) > 1
+    ]
+    clashes.extend(rel_id for rel_id, count in counts_by_id.items() if count > 1)
+    if not clashes:
+        return
+    shown_ids = ", ".join(repr(rel_id) for rel_id in dict.fromkeys(clashes))
+    raise ValueError(
+        f"Relationship id is ambiguous in graph {graph_name!r}: {shown_ids} already identifies more than one stored relationship. "
+        "The writer does not reassign relationship ids. Repair or reimport the affected relationships, then retry."
+    )
+
+
+def reject_ambiguous_entity_identities(graph_name: str, entity_ids: list[str], rows: list[dict[str, Any]]) -> None:
+    """Fail rather than merge when one identity has several stored nodes."""
+    counts = Counter(row["id"] for row in rows)
+    if not (ambiguous := [eid for eid in entity_ids if counts.get(eid, 0) > 1]):
+        return
+    shown = ", ".join(f"'{eid}' ({counts[eid]} nodes)" for eid in ambiguous[:5])
+    more = f" and {len(ambiguous) - 5} more" if len(ambiguous) > 5 else ""
+    raise ValueError(
+        f"Entity identity is ambiguous in graph '{graph_name}': {shown}{more}. "
+        "The writer does not merge duplicate entity nodes. Rebuild or deduplicate the affected entities, then retry."
+    )
 
 
 def validate_incoming_claim_ids(graph_document: GraphDocument) -> None:
@@ -234,8 +327,8 @@ def _accessible_entries(
     if set(stored_descriptions) <= {text for _, text in entries}:
         return entries
     raise ValueError(
-        f"Cannot replace record {record_id!r}: stored descriptions predate per-document provenance "
-        f"for document {document_id!r}. Re-ingest affected documents first."
+        f"Cannot replace record {record_id!r}: its stored descriptions predate per-document provenance "
+        f"for document {document_id!r}. Rebuild the affected documents (re-ingest them) before replacing one."
     )
 
 
@@ -319,6 +412,20 @@ def adopt_key_relationships(graph_name: str, state: _DocumentState, targets: lis
         if ident not in seen:
             seen.add(ident)
             state.relationships.append(row)
+
+
+def collect_reference_entity_ids(graph_document: GraphDocument, state: _DocumentState) -> list[str]:
+    """Return ordered unique referenced entity IDs absent from state.entities."""
+    return [
+        eid for eid in dict.fromkeys(
+            [rel.source_id for rel in graph_document.relationships]
+            + [rel.target_id for rel in graph_document.relationships]
+            + [link.entity_id for link in graph_document.evidence_links]
+            + [claim.entity_id for claim in graph_document.claims]
+            + [claim.object_entity_id for claim in graph_document.claims if claim.object_entity_id]
+        )
+        if isinstance(eid, str) and eid not in state.entities
+    ]
 
 
 def collect_state_entity_ids(graph_document: GraphDocument, state: _DocumentState) -> list[str]:

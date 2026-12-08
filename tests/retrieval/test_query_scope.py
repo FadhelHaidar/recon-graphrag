@@ -2,7 +2,7 @@
 
 import pytest
 
-from recon_graphrag.retrieval._queries import (
+from recon_graphrag.graphdb.queries import (
     COMMUNITY_MEMBER_GRAPH_QUERY,
     drift_retrieval_query,
     local_retrieval_query,

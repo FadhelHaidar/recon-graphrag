@@ -12,9 +12,9 @@ import random
 
 import pytest
 
-from recon_graphrag.graphdb import entity_resolution as er
-from recon_graphrag.graphdb.entity_resolution import (
-    BaseEntityResolver,
+from recon_graphrag.resolution import candidates as er
+from recon_graphrag.resolution.base import BaseEntityResolver
+from recon_graphrag.resolution.candidates import (
     _EntityRecord,
     _FuzzyCandidateIndex,
     _scan_candidates,

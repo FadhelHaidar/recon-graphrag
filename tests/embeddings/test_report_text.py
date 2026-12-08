@@ -1,8 +1,8 @@
 """The exact community report text used for embedding and its fingerprint."""
 
-from recon_graphrag.embeddings.community_reports import CommunityReportEmbedder
-from recon_graphrag.entity_text import text_fingerprint
-from recon_graphrag.report_text import (
+from recon_graphrag.communities.embedder import CommunityReportEmbedder
+from recon_graphrag.models.text import text_fingerprint
+from recon_graphrag.models.text import (
     report_embedding_fingerprint,
     report_embedding_text,
 )

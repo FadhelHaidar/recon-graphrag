@@ -227,7 +227,7 @@ class GlobalSearchRetriever:
                         query=query,
                         start=start,
                         diag=diag,
-                        answer="" if not synthesize_response else "No relevant information found in community reports.",
+                        answer="No relevant information found in community reports.",
                         extra_metadata=point_meta,
                         synthesis_skipped=not synthesize_response,
                     )

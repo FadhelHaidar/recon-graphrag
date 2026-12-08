@@ -6,8 +6,10 @@ from contextlib import contextmanager
 
 import pytest  # pyright: ignore[reportMissingImports]
 
-from recon_graphrag.graphdb.entity_resolution import _EntityRecord
-from recon_graphrag.graphdb.memgraph.entity_resolution import _MemgraphEntityResolver
+from recon_graphrag.resolution.candidates import _EntityRecord
+from recon_graphrag.resolution.memgraph.resolver import (
+    MemgraphEntityResolver as _MemgraphEntityResolver,
+)
 
 
 class DeadlockError(Exception):

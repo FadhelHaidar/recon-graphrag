@@ -294,7 +294,7 @@ class TestSearchResultCitations:
 
 class TestGraphDocumentClaims:
     def test_default_claims_empty(self):
-        from recon_graphrag.extraction.types import (
+        from recon_graphrag.models.graph import (
             ChunkRecord,
             DocumentRecord,
             EntityRecord,
@@ -311,7 +311,7 @@ class TestGraphDocumentClaims:
         assert doc.claims == []
 
     def test_with_claims(self):
-        from recon_graphrag.extraction.types import (
+        from recon_graphrag.models.graph import (
             ChunkRecord,
             DocumentRecord,
             EntityRecord,

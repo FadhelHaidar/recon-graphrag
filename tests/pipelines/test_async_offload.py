@@ -8,11 +8,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from recon_graphrag.embeddings.entities import EntityEmbedder
-from recon_graphrag.extraction.description_summarizer import DescriptionSummarizer
+from recon_graphrag.pipelines.entity_embedder import EntityEmbedder
+from recon_graphrag.pipelines.summarizer import DescriptionSummarizer
 from recon_graphrag.extraction.structured import ColumnEntity, RowMapping
 from recon_graphrag.graphdb.base import GraphStore
-from recon_graphrag.graphdb.neo4j.entity_resolution import _Neo4jEntityResolver
+from recon_graphrag.resolution.neo4j.resolver import Neo4jEntityResolver as _Neo4jEntityResolver
 from recon_graphrag.llm.base import LLMResponse
 from recon_graphrag.pipelines.graphrag_pipeline import GraphBuilderPipeline
 from tests.graphdb.neo4j.test_neo4j_entity_resolution import FakeGraphStore as ResolutionStore
@@ -67,10 +67,10 @@ class BlockingWriteStore(FakeGraphStore, BlockingCalls):
         FakeGraphStore.__init__(self)
         BlockingCalls.__init__(self)
 
-    def backfill_descriptions(self):
+    def backfill_descriptions(self, graph_name=None):
         self.block("backfill")
 
-    def validate_graph_build(self):
+    def validate_graph_build(self, graph_name=None):
         self.block("validate")
         return {"entity_count": 1, "chunk_count": 1, "evidence_link_count": 1, "entity_relationship_count": 0}
 

@@ -22,11 +22,11 @@ from uuid import uuid4
 
 import pytest
 
-from recon_graphrag.extraction.types import GraphDocument
+from recon_graphrag.models.graph import GraphDocument
 from recon_graphrag.graphdb.base import GraphStore
-from recon_graphrag.pipelines.writer import (
-    CypherGraphWriter,
-    _is_retryable_write_error,
+from recon_graphrag.graphdb.writer import CypherGraphWriter
+from recon_graphrag.graphdb.store_base import (
+    is_retryable_write_error as _is_retryable_write_error,
 )
 from tests.integration.factories import get_memgraph_store, get_neo4j_store
 from tests.integration.support import cleanup_graph, require_integration_env

@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from recon_graphrag.extraction.description_summarizer import DescriptionSummarizer
+from recon_graphrag.pipelines.summarizer import DescriptionSummarizer
 from recon_graphrag.extraction.types import ExtractedClaim
 from recon_graphrag.utils.tokens import ApproximateTokenCounter
 from tests.extraction.test_claim_identity import assemble_claims
@@ -136,7 +136,7 @@ async def test_complete_entity_evidence_reaches_bounded_summary_requests(quality
 
 @pytest.mark.asyncio
 async def test_embedding_failed_first_batch_does_not_starve_backlog(quality_store):
-    from recon_graphrag.embeddings import EntityEmbedder
+    from recon_graphrag.pipelines import EntityEmbedder
 
     store, graph_name = quality_store
     store.execute_query(

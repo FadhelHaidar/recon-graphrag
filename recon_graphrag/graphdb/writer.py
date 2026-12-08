@@ -15,12 +15,14 @@ from recon_graphrag.graphdb._writer_helpers import (
     build_chunk_rows, build_claim_rows, build_document_rows, build_entity_rows,
     build_evidence_link_rows, build_rebuild_entity_rows,
     build_rebuild_relationship_rows, build_relationship_rows,
-    collect_state_entity_ids, group_by_type, group_entity_rows_by_type,
-    incoming_entity_ids, orphan_cleanup_candidates,
+    collect_reference_entity_ids, collect_state_entity_ids, group_by_type,
+    group_entity_rows_by_type, incoming_entity_ids, orphan_cleanup_candidates,
     raise_missing_entity_reference, read_locked_entity_ids,
-    reject_reserved_keys, summary_reset_clause, validate_document_scope,
-    validate_incoming_claim_ids, validate_incoming_relationship_ids,
-    validate_references,
+    reject_ambiguous_entity_identities, reject_duplicate_relationship_identities,
+    reject_relationship_id_collisions, reject_reserved_keys, summary_reset_clause,
+    validate_document_scope, validate_incoming_claim_ids,
+    validate_incoming_relationship_ids, validate_references,
+    validate_stored_relationship_ids,
 )
 from recon_graphrag.graphdb.base import QueryStore
 from recon_graphrag.graphdb.cypher import escape_cypher_identifier
@@ -79,7 +81,13 @@ class CypherGraphWriter:
         state = self._read_document_state(graph_document)
         if entity_lock is not None:
             assert_entity_lock_closure(graph_document, state, entity_lock)
-        adopt_key_relationships(graph_document.document.graph_name, state, self._read_relationship_targets(graph_document))
+        self._reject_reference_entity_ambiguity(graph_document, state)
+        targets = self._read_relationship_targets(graph_document)
+        reject_duplicate_relationship_identities(graph_document, state, targets)
+        adopt_key_relationships(graph_document.document.graph_name, state, targets)
+        validate_stored_relationship_ids(graph_document.document.graph_name, state)
+        id_rows = self._read_relationship_ids(graph_document, state)
+        reject_relationship_id_collisions(graph_document, id_rows)
         entity_rows = build_entity_rows(graph_document, state)
         relationship_rows = build_relationship_rows(graph_document, state)
         rebuild_relationships = build_rebuild_relationship_rows(graph_document, state, relationship_rows)
@@ -213,7 +221,6 @@ class CypherGraphWriter:
                 MATCH (s:__Entity__ {{id: row.source_id, graph_name: $graph_name}})
                 MATCH (t:__Entity__ {{id: row.target_id, graph_name: $graph_name}})
                 MATCH (s)-[r:{rel_label}]->(t)
-                WHERE r.graph_name = $graph_name
                 RETURN row.source_id AS source_id, row.target_id AS target_id, $rel_type AS type,
                        r.id AS id, r.graph_name AS rel_graph_name,
                        coalesce(r.source_chunk_ids, []) AS source_chunk_ids,
@@ -231,6 +238,34 @@ class CypherGraphWriter:
             )
             targets.extend(rows or [])
         return targets
+
+    def _read_relationship_ids(self, graph_document: GraphDocument, state: _DocumentState) -> list[dict[str, Any]]:
+        """Read edges that rebuild and cleanup can reach by ID inside this graph."""
+        ids = sorted(
+            {row["id"] for row in state.relationships if isinstance(row.get("id"), str)}
+            | {rel.id for rel in graph_document.relationships}
+        )
+        if not ids:
+            return []
+        return list(self.graph_store.execute_query(
+            """
+            UNWIND $relationship_ids AS id
+            MATCH (s:__Entity__ {graph_name: $graph_name})-[r]->(t:__Entity__ {graph_name: $graph_name})
+            WHERE r.graph_name = $graph_name AND r.id = id
+            RETURN r.id AS id, s.id AS source_id, t.id AS target_id, type(r) AS type
+            """,
+            {"graph_name": graph_document.document.graph_name, "relationship_ids": ids},
+        ))
+
+    def _reject_reference_entity_ambiguity(self, graph_document: GraphDocument, state: _DocumentState) -> None:
+        """Check referenced entity identities not already covered by state read."""
+        graph_name = graph_document.document.graph_name
+        if not (entity_ids := collect_reference_entity_ids(graph_document, state)):
+            return
+        rows = list(self.graph_store.execute_query(
+            _ENTITY_ID_LOOKUP_QUERY, {"graph_name": graph_name, "entity_ids": entity_ids}
+        ))
+        reject_ambiguous_entity_identities(graph_name, entity_ids, rows)
 
     def _existing_entity_ids(self, graph_name: str, entity_ids: list[str]) -> set[str]:
         return {row["id"] for row in self.graph_store.execute_query(_ENTITY_ID_LOOKUP_QUERY, {"graph_name": graph_name, "entity_ids": entity_ids})}
@@ -258,15 +293,17 @@ class CypherGraphWriter:
         )
         if state.chunk_ids or graph_document.relationships:
             rel_ids = [rel.id for rel in graph_document.relationships]
-            clauses = []
-            if rel_ids:
-                clauses.append("r.id IN $rel_ids")
-            if state.chunk_ids:
-                clauses.append("any(chunk IN coalesce(r.source_chunk_ids, []) WHERE chunk IN $chunk_ids)")
+            if state.chunk_ids and rel_ids:
+                predicate = "(r.id IN $rel_ids OR any(chunk IN coalesce(r.source_chunk_ids, []) WHERE chunk IN $chunk_ids))"
+            elif rel_ids:
+                predicate = "r.id IN $rel_ids"
+            else:
+                predicate = "any(chunk IN coalesce(r.source_chunk_ids, []) WHERE chunk IN $chunk_ids)"
             state.relationships = list(self.graph_store.execute_query(
                 f"""
                 MATCH (s:__Entity__ {{graph_name: $graph_name}})-[r]->(t:__Entity__ {{graph_name: $graph_name}})
-                WHERE r.graph_name = $graph_name AND ({' OR '.join(clauses)})
+                WHERE r.graph_name = $graph_name
+                  AND {predicate}
                 RETURN r.id AS id, s.id AS source_id, t.id AS target_id, type(r) AS type,
                        coalesce(r.source_chunk_ids, []) AS source_chunk_ids,
                        r.descriptions AS descriptions, r.description_sources AS description_sources,
@@ -291,6 +328,7 @@ class CypherGraphWriter:
             for row in entity_rows:
                 if isinstance(props := row.get("props"), dict):
                     row["props"] = {k: v for k, v in props.items() if k != _WRITE_LOCK_PROPERTY}
+            reject_ambiguous_entity_identities(doc.graph_name, entity_ids, entity_rows)
             state.entities = {row["id"]: row for row in entity_rows}
         return state
 
@@ -460,13 +498,13 @@ class CypherGraphWriter:
             )
         if stale_claims := sorted({r["id"] for r in state.claims if r["id"] not in keep_claims}):
             self.graph_store.execute_query(
-                "UNWIND $ids AS id MATCH (c:Claim {id: id, graph_name: $graph_name}) DETACH DELETE c",
-                {"graph_name": graph_name, "ids": stale_claims},
+                "UNWIND $claim_ids AS id MATCH (c:Claim {id: id, graph_name: $graph_name}) DETACH DELETE c",
+                {"graph_name": graph_name, "claim_ids": stale_claims},
             )
         if removed_chunks := [cid for cid in state.chunk_ids if cid not in keep_chunks]:
             self.graph_store.execute_query(
-                "UNWIND $ids AS id MATCH (c:Chunk {id: id, graph_name: $graph_name}) DETACH DELETE c",
-                {"graph_name": graph_name, "ids": removed_chunks},
+                "UNWIND $chunk_ids AS id MATCH (c:Chunk {id: id, graph_name: $graph_name}) DETACH DELETE c",
+                {"graph_name": graph_name, "chunk_ids": removed_chunks},
             )
         if empty_rels := sorted({r["id"] for r in rebuild_rels if not r["source_chunk_ids"]}):
             self.graph_store.execute_query(

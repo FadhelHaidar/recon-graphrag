@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-from recon_graphrag.config.settings import PipelineConfig
 from recon_graphrag.utils.tokens import (
     ApproximateTokenCounter,
     PackItem,
@@ -109,28 +108,6 @@ class TestPackItems:
         assert result.included == []
         assert result.excluded == []
         assert result.truncated_item_ids == []
-
-
-class TestPipelineConfig:
-    def test_default_config(self):
-        cfg = PipelineConfig()
-        assert cfg.chunk_size == 1200
-        assert cfg.chunk_overlap == 100
-        assert cfg.max_gleanings == 1
-        assert cfg.use_mixed_context is False
-        assert cfg.token_counter is None
-
-    def test_invalid_chunk_size_raises(self):
-        with pytest.raises(ValueError):
-            PipelineConfig(chunk_size=0)
-
-    def test_invalid_overlap_raises(self):
-        with pytest.raises(ValueError):
-            PipelineConfig(chunk_overlap=1200)
-
-    def test_negative_overlap_raises(self):
-        with pytest.raises(ValueError):
-            PipelineConfig(chunk_overlap=-1)
 
 
 class TestTiktokenTokenCounter:

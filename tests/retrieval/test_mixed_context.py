@@ -457,7 +457,7 @@ class TestLocalSearchMixedContext:
     async def test_mixed_context_enabled(self):
         store = FakeGraphStore()
         llm = FakeLLM()
-        retriever = LocalSearchRetriever(cast(Any, store), cast(Any, llm), cast(Any, FakeEmbedder()), use_mixed_context=True)
+        retriever = LocalSearchRetriever(cast(Any, store), cast(Any, llm), cast(Any, FakeEmbedder()))
 
         result = await retriever.search("Who is Alice?", top_k=1, token_budget=12000)
 
@@ -470,7 +470,7 @@ class TestLocalSearchMixedContext:
     async def test_mixed_context_synthesize_false(self):
         store = FakeGraphStore()
         llm = FakeLLM()
-        retriever = LocalSearchRetriever(cast(Any, store), cast(Any, llm), cast(Any, FakeEmbedder()), use_mixed_context=True)
+        retriever = LocalSearchRetriever(cast(Any, store), cast(Any, llm), cast(Any, FakeEmbedder()))
 
         result = await retriever.search(
             "Who is Alice?", top_k=1, synthesize_response=False, token_budget=12000
@@ -480,19 +480,6 @@ class TestLocalSearchMixedContext:
         assert result.metadata["synthesize_response"] is False
         assert result.metadata.get("mixed_context") is True
         assert llm.prompts == []
-
-    @pytest.mark.asyncio
-    async def test_mixed_context_disabled_uses_original(self):
-        store = FakeGraphStore()
-        llm = FakeLLM()
-        retriever = LocalSearchRetriever(cast(Any, store), cast(Any, llm), cast(Any, FakeEmbedder()), use_mixed_context=False)
-
-        result = await retriever.search("Who is Alice?", top_k=1)
-
-        assert result.mode == "local"
-        assert result.metadata.get("mixed_context") is None
-        assert "Finding: Alice (Person)" in result.context
-
 
 class BrokenChunkCitationStore(FakeGraphStore):
     def resolve_chunk_citations(self, graph_name, chunk_ids):
@@ -612,7 +599,7 @@ class TestMixedCitationMetadataOption:
 class TestLocalSearchMixedDegradation:
     @pytest.mark.asyncio
     async def test_mixed_search_surfaces_citation_warning(self):
-        retriever = LocalSearchRetriever(cast(Any, BrokenChunkCitationStore()), cast(Any, FakeLLM()), cast(Any, FakeEmbedder()), use_mixed_context=True,)
+        retriever = LocalSearchRetriever(cast(Any, BrokenChunkCitationStore()), cast(Any, FakeLLM()), cast(Any, FakeEmbedder()))
 
         result = await retriever.search("Who is Alice?", top_k=1, token_budget=12000)
 
@@ -626,7 +613,7 @@ class TestLocalSearchMixedDegradation:
     @pytest.mark.asyncio
     async def test_mixed_search_forwards_citation_metadata_options(self):
         llm = FakeLLM()
-        retriever = LocalSearchRetriever(cast(Any, MetadataCitationStore()), cast(Any, llm), cast(Any, FakeEmbedder()), use_mixed_context=True)
+        retriever = LocalSearchRetriever(cast(Any, MetadataCitationStore()), cast(Any, llm), cast(Any, FakeEmbedder()))
 
         result = await retriever.search(
             "Who is Alice?",

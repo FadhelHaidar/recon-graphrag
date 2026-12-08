@@ -10,9 +10,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from recon_graphrag.embeddings.base import BaseEmbedder
-from recon_graphrag.entity_text import text_fingerprint
+from recon_graphrag.models.text import text_fingerprint
 from recon_graphrag.extraction.chunking import TextChunker
-from recon_graphrag.extraction.description_summarizer import DescriptionSummarizer
+from recon_graphrag.pipelines.summarizer import DescriptionSummarizer
 from recon_graphrag.extraction.schema import (
     GraphSchema,
     NodeType,
@@ -26,8 +26,14 @@ from recon_graphrag.graphdb.neo4j.store import Neo4jGraphStore
 from recon_graphrag.llm.base import BaseLLM, LLMResponse
 from recon_graphrag.models.artifacts import SourceReference
 from recon_graphrag.observability import UsageTrackingLLM, track_usage
+from recon_graphrag.pipelines._pipeline_helpers import (
+    graph_store_name,
+    hash_text,
+    make_document_id,
+)
 from recon_graphrag.pipelines.graphrag_pipeline import GraphBuilderPipeline
-from recon_graphrag.pipelines.writer import CypherGraphWriter
+from recon_graphrag.resolution import create_entity_resolver, register_entity_resolver
+from recon_graphrag.graphdb.writer import CypherGraphWriter
 from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
 
 
@@ -49,7 +55,7 @@ class FakeGraphStore:
             "evidence_links": len(graph_document.evidence_links),
         }
 
-    def backfill_descriptions(self):
+    def backfill_descriptions(self, graph_name=None):
         pass
 
     def fetch_community_member_graph(
@@ -114,7 +120,7 @@ class FakeGraphStore:
     def upsert_vectors(self, node_ids, embedding_property, vectors, **kwargs):
         pass
 
-    def validate_graph_build(self):
+    def validate_graph_build(self, graph_name=None):
         return {
             "entity_count": 2,
             "chunk_count": 1,
@@ -268,9 +274,13 @@ class ChunkEmbeddingFakeGraphStore(PendingEmbeddingFakeGraphStore):
         self.chunk_embedding_calls = []
         self.chunk_upserts = []
 
-    def get_unembedded_chunks(self, graph_name, limit=500, model_fingerprint=None):
+    def get_unembedded_chunks(self, graph_name, limit=500, model_fingerprint=None, exclude_ids=None):
         self.chunk_embedding_calls.append({"graph_name": graph_name, "limit": limit})
-        pending, self.chunks = self.chunks[:limit], self.chunks[limit:]
+        excluded = set(exclude_ids or ())
+        eligible = [c for c in self.chunks if c["id"] not in excluded]
+        pending = eligible[:limit]
+        taken = {c["id"] for c in pending}
+        self.chunks = [c for c in self.chunks if c["id"] not in taken]
         return pending
 
     def upsert_vectors(self, node_ids, embedding_property, vectors, **kwargs):
@@ -436,10 +446,10 @@ async def test_build_from_text_writes_claims_with_chunk_provenance(
 class _PipelineStatefulStore(StatefulFakeGraphStore):
     """Add the finalize hooks that GraphBuilderPipeline calls."""
 
-    def backfill_descriptions(self):
+    def backfill_descriptions(self, graph_name=None):
         pass
 
-    def validate_graph_build(self):
+    def validate_graph_build(self, graph_name=None):
         return {
             "entity_count": self.node_count,
             "entity_relationship_count": self.relationship_count,
@@ -877,64 +887,34 @@ async def test_build_from_text_with_tiktoken_default(
 
 
 def test_make_document_id_with_source():
-    store = FakeGraphStore()
-    pipeline = GraphBuilderPipeline(
-        graph_store=store,
-        llm=MagicMock(),
-        embedder=MagicMock(),
-    )
-    doc_id = pipeline._make_document_id("hello", {"source": "My Doc"})
+    doc_id = make_document_id("hello", {"source": "My Doc"})
     assert re.fullmatch(r"doc:[0-9a-f]{16}", doc_id), doc_id
 
 
 def test_make_document_id_slash_and_dash_sources_are_distinct():
     """Slug slugs collapsed "A/B" and "A-B" to the same id; hashing must not."""
-    store = FakeGraphStore()
-    pipeline = GraphBuilderPipeline(
-        graph_store=store,
-        llm=MagicMock(),
-        embedder=MagicMock(),
-    )
-    slash_id = pipeline._make_document_id("t", {"source": "A/B"})
-    dash_id = pipeline._make_document_id("t", {"source": "A-B"})
+    slash_id = make_document_id("t", {"source": "A/B"})
+    dash_id = make_document_id("t", {"source": "A-B"})
     assert slash_id != dash_id
 
 
 def test_make_document_id_non_ascii_sources_are_distinct():
-    store = FakeGraphStore()
-    pipeline = GraphBuilderPipeline(
-        graph_store=store,
-        llm=MagicMock(),
-        embedder=MagicMock(),
-    )
-    arabic_id = pipeline._make_document_id("t", {"source": "نص عربي"})
-    cjk_id = pipeline._make_document_id("t", {"source": "中文文档"})
+    arabic_id = make_document_id("t", {"source": "نص عربي"})
+    cjk_id = make_document_id("t", {"source": "中文文档"})
     assert arabic_id != cjk_id
     assert re.fullmatch(r"doc:[0-9a-f]{16}", arabic_id)
 
 
 def test_make_document_id_same_source_is_stable():
-    store = FakeGraphStore()
-    pipeline = GraphBuilderPipeline(
-        graph_store=store,
-        llm=MagicMock(),
-        embedder=MagicMock(),
-    )
-    first = pipeline._make_document_id("text one", {"source": "Report"})
-    second = pipeline._make_document_id("text two", {"source": "Report"})
+    first = make_document_id("text one", {"source": "Report"})
+    second = make_document_id("text two", {"source": "Report"})
     # same source → same document identity even as text differs between chunks
     assert first == second
 
 
 def test_make_document_id_explicit_document_id_wins():
-    store = FakeGraphStore()
-    pipeline = GraphBuilderPipeline(
-        graph_store=store,
-        llm=MagicMock(),
-        embedder=MagicMock(),
-    )
     assert (
-        pipeline._make_document_id("hello", {"source": "My Doc", "document_id": "doc:test"})
+        make_document_id("hello", {"source": "My Doc", "document_id": "doc:test"})
         == "doc:test"
     )
 
@@ -947,57 +927,27 @@ def test_make_document_id_explicit_document_id_wins():
     ],
 )
 def test_graph_store_name_uses_backend_class_name(store_cls, expected_name):
-    pipeline = GraphBuilderPipeline(
-        graph_store=store_cls(driver=MagicMock()),
-        llm=MagicMock(),
-        embedder=MagicMock(),
-    )
-
-    assert pipeline._graph_store_name() == expected_name
+    assert graph_store_name(store_cls(driver=MagicMock())) == expected_name
 
 
 def test_graph_store_name_trims_graph_store_suffix():
-    pipeline = GraphBuilderPipeline(
-        graph_store=MyGraphStore(),
-        llm=MagicMock(),
-        embedder=MagicMock(),
-    )
-
-    assert pipeline._graph_store_name() == "My"
+    assert graph_store_name(MyGraphStore()) == "My"
 
 
 def test_graph_store_name_keeps_custom_class_without_graph_store_suffix():
-    pipeline = GraphBuilderPipeline(
-        graph_store=CustomBackend(),
-        llm=MagicMock(),
-        embedder=MagicMock(),
-    )
-
-    assert pipeline._graph_store_name() == "CustomBackend"
+    assert graph_store_name(CustomBackend()) == "CustomBackend"
 
 
 def test_make_document_id_without_source():
-    store = FakeGraphStore()
-    pipeline = GraphBuilderPipeline(
-        graph_store=store,
-        llm=MagicMock(),
-        embedder=MagicMock(),
-    )
-    doc_id = pipeline._make_document_id("hello world", {})
+    doc_id = make_document_id("hello world", {})
     assert doc_id.startswith("doc:")
     assert len(doc_id) == 20  # doc: + 16 hex chars
 
 
 def test_hash_text():
-    store = FakeGraphStore()
-    pipeline = GraphBuilderPipeline(
-        graph_store=store,
-        llm=MagicMock(),
-        embedder=MagicMock(),
-    )
-    h1 = pipeline._hash_text("hello")
-    h2 = pipeline._hash_text("hello")
-    h3 = pipeline._hash_text("world")
+    h1 = hash_text("hello")
+    h2 = hash_text("hello")
+    h3 = hash_text("world")
     assert h1 == h2
     assert h1 != h3
     assert len(h1) == 64
@@ -1005,7 +955,16 @@ def test_hash_text():
 
 @pytest.mark.asyncio
 async def test_hybrid_entity_resolution_forwards_llm_and_embedder(movie_schema):
+    class FakeResolver:
+        def __init__(self):
+            self.resolve_kwargs = None
+
+        async def resolve(self, **kwargs):
+            self.resolve_kwargs = kwargs
+            return {"skipped": False, "merged_groups": 0, "strategy": "hybrid"}
+
     store = FakeGraphStore()
+    resolver = FakeResolver()
     llm = MagicMock()
     embedder = MagicMock()
     aliases = {"Person": {"John Smith": ["Jon Smith"]}}
@@ -1016,6 +975,7 @@ async def test_hybrid_entity_resolution_forwards_llm_and_embedder(movie_schema):
         graph_store=store,
         llm=llm,
         embedder=embedder,
+        entity_resolver=resolver,
         entity_resolution_strategy="hybrid",
         entity_resolution_aliases=aliases,
         entity_resolution_llm_guidance=guidance,
@@ -1028,7 +988,7 @@ async def test_hybrid_entity_resolution_forwards_llm_and_embedder(movie_schema):
 
     # pipeline.llm is llm auto-wrapped with token-usage tracking (default
     # on); entity resolution should forward whatever the pipeline holds.
-    assert store.resolve_kwargs == {
+    assert resolver.resolve_kwargs == {
         "strategy": "hybrid",
         "graph_name": "entity-graph",
         "embedder": embedder,
@@ -1040,6 +1000,50 @@ async def test_hybrid_entity_resolution_forwards_llm_and_embedder(movie_schema):
         "conflict_properties": conflict_properties,
         "context_mode": "safe_defaults",
     }
+
+
+def test_create_entity_resolver_and_custom_registration(monkeypatch):
+    monkeypatch.setattr("recon_graphrag.resolution.factory._RESOLVER_FACTORIES", {})
+
+    class UnknownStore:
+        backend_name = None
+
+    with pytest.raises(TypeError, match="No entity resolver registered"):
+        create_entity_resolver(cast(Any, UnknownStore()))
+
+    with pytest.raises(ValueError, match="non-empty string"):
+        register_entity_resolver("", MagicMock())  # type: ignore[arg-type]
+
+    sentinel = MagicMock()
+    register_entity_resolver("CustomGraph", lambda store, llm_concurrency=5: (store, llm_concurrency, sentinel))
+
+    class CustomStore:
+        backend_name = "customgraph"
+
+    store = CustomStore()
+    created = create_entity_resolver(cast(Any, store), llm_concurrency=3)
+    assert created == (store, 3, sentinel)
+
+
+@pytest.mark.asyncio
+async def test_pipeline_uses_injected_graph_writer(movie_schema, fake_llm, fake_embedder):
+    store = FakeGraphStore()
+    custom_writer = MagicMock()
+    custom_writer.write_graph_document.return_value = {
+        "documents": 1, "chunks": 1, "entities": 0, "relationships": 0, "evidence_links": 0,
+    }
+    pipeline = GraphBuilderPipeline(
+        graph_store=store,
+        llm=fake_llm,
+        embedder=fake_embedder,
+        graph_writer=custom_writer,
+        perform_entity_resolution=False,
+        summarize_descriptions=False,
+        embed_entities=False,
+    )
+    assert pipeline.graph_writer is custom_writer
+    await pipeline.build_from_text("Alice works at Acme.", schema=movie_schema)
+    custom_writer.write_graph_document.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -2294,7 +2298,10 @@ async def test_text_assembly_reports_conflicts_before_write(fake_writer, fake_em
         graph_writer=fake_writer, perform_entity_resolution=False, embed_entities=False,
         summarize_descriptions=False,
     )
-    from recon_graphrag.extraction.types import ExtractedNode, GraphExtraction
+    from recon_graphrag.extraction.types import (
+        ExtractedNode,
+        GraphExtraction,
+    )
     pipeline._extract_chunk = AsyncMock(side_effect=[
         (GraphExtraction(nodes=[ExtractedNode("a", "Thing", {
             "identifier": "1", "value": value, "tags": [tag],
@@ -2363,7 +2370,7 @@ async def test_text_pipeline_retains_falsy_identity_and_normalizes_description(
 async def test_description_summarization_failure_stops_embedding_and_validation(
     fake_llm, fake_embedder, fake_writer, failed_stage,
 ):
-    from recon_graphrag.extraction.description_summarizer import (
+    from recon_graphrag.pipelines.summarizer import (
         DescriptionSummarizationError,
     )
 
@@ -2397,7 +2404,10 @@ async def test_description_summarization_failure_stops_embedding_and_validation(
 
 @pytest.mark.asyncio
 async def test_trusted_cross_label_collision_rejected_before_write(fake_writer, fake_embedder):
-    from recon_graphrag.extraction.types import ExtractedNode, GraphExtraction
+    from recon_graphrag.extraction.types import (
+        ExtractedNode,
+        GraphExtraction,
+    )
 
     store = FakeGraphStore()
     pipeline = GraphBuilderPipeline(

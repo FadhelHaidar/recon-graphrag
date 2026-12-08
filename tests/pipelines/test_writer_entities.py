@@ -12,11 +12,12 @@ from typing import Any, cast
 
 import pytest
 
-from recon_graphrag.entity_text import entity_embedding_fingerprint
-from recon_graphrag.extraction.types import GraphDocument
+from recon_graphrag.models.text import entity_embedding_fingerprint
+from recon_graphrag.models.graph import GraphDocument
 from recon_graphrag.graphdb._provenance import encode_contributions
+from recon_graphrag.graphdb._writer_helpers import build_rebuild_entity_rows
 from recon_graphrag.graphdb.base import GraphStore
-from recon_graphrag.pipelines.writer import CypherGraphWriter
+from recon_graphrag.graphdb.writer import CypherGraphWriter
 from tests.pipelines.test_writer_replacement import build_document
 from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
 
@@ -174,7 +175,7 @@ def test_rebuilt_fingerprint_uses_the_recorded_entity_type() -> None:
         },
     )
 
-    (row,) = writer._rebuild_entity_rows(
+    (row,) = build_rebuild_entity_rows(
         document, cast(Any, state), []
     )
 

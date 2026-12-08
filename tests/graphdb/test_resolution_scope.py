@@ -5,9 +5,11 @@ from unittest.mock import MagicMock
 
 import pytest  # pyright: ignore[reportMissingImports]
 
-from recon_graphrag.graphdb._provenance import preflight_merge_ownership
-from recon_graphrag.graphdb.memgraph.entity_resolution import _MemgraphEntityResolver
-from recon_graphrag.graphdb.neo4j.entity_resolution import _Neo4jEntityResolver
+from recon_graphrag.resolution.base import preflight_merge_ownership
+from recon_graphrag.resolution.memgraph.resolver import (
+    MemgraphEntityResolver as _MemgraphEntityResolver,
+)
+from recon_graphrag.resolution.neo4j.resolver import Neo4jEntityResolver as _Neo4jEntityResolver
 from tests.graphdb.test_resolution_provenance import group
 
 

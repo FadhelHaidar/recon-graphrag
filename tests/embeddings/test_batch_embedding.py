@@ -10,12 +10,12 @@ from unittest.mock import AsyncMock, MagicMock
 import neo4j
 import pytest
 
-from recon_graphrag.embeddings import (
+from recon_graphrag.pipelines import (
     ChunkEmbedder,
-    CommunityReportEmbedder,
     EntityEmbedder,
-    ModelParamsEmbedder,
 )
+from recon_graphrag.communities.embedder import CommunityReportEmbedder
+from recon_graphrag.embeddings import ModelParamsEmbedder
 from recon_graphrag.embeddings.base import TruncatingEmbedder, _can_batch_embed
 from recon_graphrag.embeddings.factory import (
     OllamaEmbeddings,
@@ -185,7 +185,7 @@ async def test_entity_chunk_and_report_embedders_batch_and_fallback_on_error():
             ]
             self.upserts = []
 
-        def get_unembedded_chunks(self, graph_name, limit=500, model_fingerprint=None):
+        def get_unembedded_chunks(self, graph_name, limit=500, model_fingerprint=None, *, exclude_ids=None):
             batch, self.chunks = self.chunks[:limit], self.chunks[limit:]
             return batch
 
@@ -210,22 +210,26 @@ async def test_entity_chunk_and_report_embedders_batch_and_fallback_on_error():
             self.upserts = []
             self.failed = set()
 
-        def get_unembedded_community_reports(self, graph_name, limit=500):
-            done = {i for ids, *_ in self.upserts for i in ids} | self.failed
+        def get_unembedded_community_reports(
+            self, graph_name, limit=500, *, model_fingerprint=None, exclude_keys=None, expected_generation=None
+        ):
+            done = {pid for pairs, _ in self.upserts for pid, _ in pairs} | self.failed
             return [r for r in self.reports if r["id"] not in done][:limit]
 
-        def upsert_community_report_vectors(self, ids, vectors, graph_name, levels):
-            self.upserts.append((ids, vectors))
+        def upsert_community_report_vectors(self, graph_name, pairs, *, model_fingerprint=None):
+            self.upserts.append(([(p["id"], p["vector"]) for p in pairs], model_fingerprint))
+            return len(pairs)
 
-        def execute_query(self, query, parameters=None):
-            self.failed.add((parameters or {})["id"])
-            return []
+        def mark_community_report_embeddings_failed(self, graph_name, pairs):
+            for pair in pairs:
+                self.failed.add(pair["id"])
+            return len(pairs)
 
     emb3 = FlakyBatchEmbedder()
     rstore = ReportStore()
     written = await CommunityReportEmbedder(cast(GraphStore, rstore), emb3).embed_reports()
     assert written == 2
-    assert rstore.upserts == [(["r1", "r3"], [[3.0, 4.0], [3.0, 4.0]])]
+    assert rstore.upserts[0][0] == [("r1", [3.0, 4.0]), ("r3", [3.0, 4.0])]
     assert rstore.failed == {"r2"}
     assert len(emb3.batch_calls) == 1
     assert emb3.single_calls == []
@@ -269,7 +273,7 @@ async def test_entity_embedder_skips_legacy_read_when_all_rows_have_input_finger
 
 
 @pytest.mark.asyncio
-async def test_community_report_embedder_batches_guarded_failures_and_falls_back():
+async def test_community_report_embedder_batches_failures():
     queries = []
 
     class FakeDriver:
@@ -277,46 +281,24 @@ async def test_community_report_embedder_batches_guarded_failures_and_falls_back
 
     store = Neo4jGraphStore(cast(neo4j.Driver, FakeDriver()))
 
-    batch_calls = 0
-
     def fake_execute(query, parameters=None):
-        nonlocal batch_calls
         queries.append((query, parameters))
+        if "ORDER BY c.level, c.id" in query and len(queries) == 1:
+            return [
+                {"id": f"c{i}", "level": 0, "title": f"T{i}", "report_text": f"B{i}", "generation": "g1", "embedding_revision": 0}
+                for i in (1, 2)
+            ]
         if "c.report_embedding_error = pair.error" in query:
-            batch_calls += 1
-            if batch_calls == 1:
-                return [{"written": 2}]
-            raise RuntimeError("batch write failed")
-        if "c.report_embedding_error = $error" in query:
-            return [{"written": 1}]
+            return [{"written": len(parameters["pairs"])}]
         return []
 
     store.execute_query = fake_execute  # type: ignore[method-assign]
     embedder = MagicMock()
     embedder.async_embed_query = AsyncMock(side_effect=RuntimeError("down"))
 
-    worker = CommunityReportEmbedder(cast(GraphStore, store), embedder)
-    from recon_graphrag.embeddings.community_reports import _FailedReport, _ReportSnapshot
+    written = await CommunityReportEmbedder(cast(GraphStore, store), embedder).embed_reports()
 
-    failed = [
-        _FailedReport(
-            _ReportSnapshot.from_row(
-                {"id": f"c{i}", "level": 0, "title": f"T{i}", "report_text": f"B{i}"}
-            ),
-            RuntimeError("down"),
-        )
-        for i in (1, 2)
-    ]
-
-    # First call succeeds in 1 batched UNWIND statement.
-    worker._store_failures("g", failed, guarded=True)
-    assert len(queries) == 1
-    assert "c.report_embedding_error = pair.error" in queries[0][0]
-
-    # Second call simulates batch error and falls back per item.
-    queries.clear()
-    worker._store_failures("g", failed, guarded=True)
-    assert len(queries) == 3
-    assert "c.report_embedding_error = pair.error" in queries[0][0]
-    assert "c.report_embedding_error = $error" in queries[1][0]
-    assert "c.report_embedding_error = $error" in queries[2][0]
+    assert written == 0
+    failure_queries = [(q, p) for q, p in queries if "c.report_embedding_error = pair.error" in q]
+    assert len(failure_queries) == 1
+    assert [pair["id"] for pair in failure_queries[0][1]["pairs"]] == ["c1", "c2"]

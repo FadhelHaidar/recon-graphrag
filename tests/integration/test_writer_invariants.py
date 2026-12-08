@@ -15,16 +15,19 @@ import pytest
 from neo4j.exceptions import Neo4jError
 
 from recon_graphrag.embeddings.base import BaseEmbedder
-from recon_graphrag.embeddings.entities import EntityEmbedder
-from recon_graphrag.entity_text import entity_embedding_fingerprint
+from recon_graphrag.pipelines.entity_embedder import EntityEmbedder
+from recon_graphrag.models.text import entity_embedding_fingerprint
 from recon_graphrag.extraction.assembler import GraphDocumentAssembler
 from recon_graphrag.extraction.chunking import TextChunk
 from recon_graphrag.extraction.structured import ColumnEntity, RowMapping
-from recon_graphrag.extraction.types import ExtractedNode, GraphExtraction
+from recon_graphrag.extraction.types import (
+    ExtractedNode,
+    GraphExtraction,
+)
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.graphdb.neo4j.store import Neo4jGraphStore
 from recon_graphrag.pipelines.graphrag_pipeline import GraphBuilderPipeline
-from recon_graphrag.pipelines.writer import CypherGraphWriter
+from recon_graphrag.graphdb.writer import CypherGraphWriter
 from tests.integration.factories import get_memgraph_store, get_neo4j_store
 from tests.integration.support import cleanup_graph, require_integration_env
 from tests.pipelines.test_writer_replacement import build_document
@@ -561,7 +564,7 @@ class _GatePausingStore:
 
 def _gate_staged_read_state(self, graph_document):
     """Candidate reader: evidence/claims only when previous chunks exist."""
-    from recon_graphrag.pipelines.writer import _DocumentState
+    from recon_graphrag.graphdb._writer_helpers import _DocumentState
 
     document = graph_document.document
     params = {"graph_name": document.graph_name, "document_id": document.id}

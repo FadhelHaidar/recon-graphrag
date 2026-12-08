@@ -2,9 +2,11 @@
 
 import pytest  # pyright: ignore[reportMissingImports]
 
-from recon_graphrag.graphdb.entity_resolution import _EntityRecord
-from recon_graphrag.graphdb.memgraph.entity_resolution import _MemgraphEntityResolver
-from recon_graphrag.graphdb.neo4j.entity_resolution import _Neo4jEntityResolver
+from recon_graphrag.resolution.candidates import _EntityRecord
+from recon_graphrag.resolution.memgraph.resolver import (
+    MemgraphEntityResolver as _MemgraphEntityResolver,
+)
+from recon_graphrag.resolution.neo4j.resolver import Neo4jEntityResolver as _Neo4jEntityResolver
 from tests.graphdb.memgraph.test_memgraph_entity_resolution import (
     FakeGraphStore as MemgraphStore,
 )

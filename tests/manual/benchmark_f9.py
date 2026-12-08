@@ -31,7 +31,7 @@ from typing import Any, cast
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from recon_graphrag.communities.summarization import CommunitySummarizer
-from recon_graphrag.graphdb.entity_resolution import (
+from recon_graphrag.resolution.candidates import (
     _EntityRecord,
     _FuzzyCandidateIndex,
     _normalize_name,
@@ -109,7 +109,7 @@ class NullStore:
     def execute_query(self, query: str, params: dict | None = None) -> list[dict]:
         return []
 
-    def validate_graph_build(self) -> dict:
+    def validate_graph_build(self, graph_name=None) -> dict:
         return {"entity_count": 0, "entity_relationship_count": 0}
 
     def __getattr__(self, name: str):

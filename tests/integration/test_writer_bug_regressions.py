@@ -14,11 +14,11 @@ from uuid import uuid4
 
 import pytest
 
-from recon_graphrag.embeddings.entities import EntityEmbedder
-from recon_graphrag.entity_text import text_fingerprint
-from recon_graphrag.extraction.types import GraphDocument
+from recon_graphrag.pipelines.entity_embedder import EntityEmbedder
+from recon_graphrag.models.text import text_fingerprint
+from recon_graphrag.models.graph import GraphDocument
 from recon_graphrag.graphdb.base import GraphStore
-from recon_graphrag.pipelines.writer import CypherGraphWriter
+from recon_graphrag.graphdb.writer import CypherGraphWriter
 from tests.integration.factories import get_memgraph_store, get_neo4j_store
 from tests.integration.support import cleanup_graph, require_integration_env
 from tests.pipelines.test_writer_replacement import build_document
@@ -1638,7 +1638,7 @@ def test_resolution_preserves_legacy_structural_edges(case):
 
 
 def test_legacy_vector_rejects_concurrent_type_change(case):
-    from recon_graphrag.entity_text import entity_embedding_fingerprint
+    from recon_graphrag.models.text import entity_embedding_fingerprint
 
     store, graph = case
     id_func = "elementId" if type(store).__name__ == "Neo4jGraphStore" else "id"

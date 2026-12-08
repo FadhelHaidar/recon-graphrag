@@ -11,9 +11,9 @@ from uuid import uuid4
 
 import pytest
 
-from recon_graphrag.embeddings.community_reports import CommunityReportEmbedder
+from recon_graphrag.communities.embedder import CommunityReportEmbedder
 from recon_graphrag.models.artifacts import CommunityReport
-from recon_graphrag.report_text import report_embedding_fingerprint
+from recon_graphrag.models.text import report_embedding_fingerprint
 from tests.integration.factories import get_memgraph_store, get_neo4j_store
 from tests.integration.support import cleanup_graph, require_integration_env
 

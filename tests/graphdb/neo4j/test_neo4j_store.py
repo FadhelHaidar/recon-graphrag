@@ -6,9 +6,15 @@ from typing import cast
 import neo4j
 import pytest
 
-import recon_graphrag.graphdb.neo4j.entity_resolution as entity_resolution
+from recon_graphrag.communities.factory import create_community_detector
+from recon_graphrag.communities.neo4j.detection import Neo4jCommunityDetector
+from recon_graphrag.graphdb.base import (
+    CommunityStore, GraphReadStore, GraphStore, IndexStore, QueryStore, SummaryStore, VectorStore,
+)
 from recon_graphrag.graphdb.neo4j.store import Neo4jGraphStore
 from recon_graphrag.models.artifacts import CommunityReport
+from recon_graphrag.resolution.factory import create_entity_resolver
+from recon_graphrag.resolution.neo4j.resolver import Neo4jEntityResolver
 
 
 class FakeTransaction:
@@ -126,162 +132,13 @@ def test_transaction_uses_driver_major_notification_option(
     ]
 
 
-@pytest.mark.asyncio
-async def test_resolve_entities_hybrid_forwards_full_advanced_parameter_set(monkeypatch):
-    captured = {}
-
-    class CapturingResolver:
-        def __init__(self, graph_store):
-            captured["graph_store"] = graph_store
-
-        async def resolve_hybrid(self, **kwargs):
-            captured["kwargs"] = kwargs
-            return {"strategy": "hybrid"}
-
-    monkeypatch.setattr(entity_resolution, "_Neo4jEntityResolver", CapturingResolver)
-    driver = FakeDriver()
-    store = Neo4jGraphStore(cast(neo4j.Driver, driver), database="neo4j")
-    embedder = object()
-    llm = object()
-    aliases = {"Person": {"Bob Iger": ["Robert Iger"]}}
-    context_properties = {"Person": ["description", "birth_date"]}
-    conflict_properties = {"Movie": ["year"]}
-
-    result = await store.resolve_entities_hybrid(
-        graph_name="movie-graph",
-        resolve_property="title",
-        dry_run=True,
-        merge_threshold=91.0,
-        review_threshold=72.0,
-        max_candidates_per_entity=7,
-        aliases=aliases,
-        embedder=embedder,
-        llm=llm,
-        llm_guidance="Use all supplied profile context.",
-        allow_ai_auto_merge=True,
-        context_properties=context_properties,
-        conflict_properties=conflict_properties,
-        context_mode="config_only",
-    )
-
-    assert result == {"strategy": "hybrid"}
-    assert captured["graph_store"] is store
-    assert captured["kwargs"] == {
-        "graph_name": "movie-graph",
-        "resolve_property": "title",
-        "dry_run": True,
-        "merge_threshold": 91.0,
-        "review_threshold": 72.0,
-        "max_candidates_per_entity": 7,
-        "aliases": aliases,
-        "embedder": embedder,
-        "llm": llm,
-        "llm_guidance": "Use all supplied profile context.",
-        "allow_ai_auto_merge": True,
-        "context_properties": context_properties,
-        "conflict_properties": conflict_properties,
-        "context_mode": "config_only",
-    }
-
-
-@pytest.mark.asyncio
-async def test_resolve_entities_exact_forwards_basic_parameters(monkeypatch):
-    captured = {}
-
-    class CapturingResolver:
-        def __init__(self, graph_store):
-            captured["graph_store"] = graph_store
-
-        async def resolve_exact(self, **kwargs):
-            captured["kwargs"] = kwargs
-            return {"strategy": "exact"}
-
-    monkeypatch.setattr(entity_resolution, "_Neo4jEntityResolver", CapturingResolver)
-    driver = FakeDriver()
-    store = Neo4jGraphStore(cast(neo4j.Driver, driver), database="neo4j")
-
-    result = await store.resolve_entities_exact(
-        graph_name="movie-graph",
-        resolve_property="title",
-        dry_run=True,
-    )
-
-    assert result == {"strategy": "exact"}
-    assert captured["graph_store"] is store
-    assert captured["kwargs"] == {
-        "graph_name": "movie-graph",
-        "resolve_property": "title",
-        "dry_run": True,
-    }
-
-
-@pytest.mark.asyncio
-async def test_resolve_entities_normalized_forwards_basic_parameters(monkeypatch):
-    captured = {}
-
-    class CapturingResolver:
-        def __init__(self, graph_store):
-            captured["graph_store"] = graph_store
-
-        async def resolve_normalized(self, **kwargs):
-            captured["kwargs"] = kwargs
-            return {"strategy": "normalized"}
-
-    monkeypatch.setattr(entity_resolution, "_Neo4jEntityResolver", CapturingResolver)
-    driver = FakeDriver()
-    store = Neo4jGraphStore(cast(neo4j.Driver, driver), database="neo4j")
-
-    result = await store.resolve_entities_normalized(
-        graph_name="movie-graph",
-        resolve_property="title",
-        dry_run=True,
-    )
-
-    assert result == {"strategy": "normalized"}
-    assert captured["graph_store"] is store
-    assert captured["kwargs"] == {
-        "graph_name": "movie-graph",
-        "resolve_property": "title",
-        "dry_run": True,
-        "conflict_properties": None,
-    }
-
-
-@pytest.mark.asyncio
-async def test_resolve_entities_fuzzy_forwards_fuzzy_parameters(monkeypatch):
-    captured = {}
-
-    class CapturingResolver:
-        def __init__(self, graph_store):
-            captured["graph_store"] = graph_store
-
-        async def resolve_fuzzy(self, **kwargs):
-            captured["kwargs"] = kwargs
-            return {"strategy": "fuzzy"}
-
-    monkeypatch.setattr(entity_resolution, "_Neo4jEntityResolver", CapturingResolver)
-    driver = FakeDriver()
-    store = Neo4jGraphStore(cast(neo4j.Driver, driver), database="neo4j")
-
-    result = await store.resolve_entities_fuzzy(
-        graph_name="movie-graph",
-        resolve_property="title",
-        dry_run=True,
-        merge_threshold=91.0,
-        review_threshold=72.0,
-        max_candidates_per_entity=7,
-    )
-
-    assert result == {"strategy": "fuzzy"}
-    assert captured["graph_store"] is store
-    assert captured["kwargs"] == {
-        "graph_name": "movie-graph",
-        "resolve_property": "title",
-        "dry_run": True,
-        "merge_threshold": 91.0,
-        "review_threshold": 72.0,
-        "max_candidates_per_entity": 7,
-    }
+def test_neo4j_store_protocols_and_service_factories():
+    store = Neo4jGraphStore(cast(neo4j.Driver, FakeDriver()), database="neo4j")
+    assert store.backend_name == "neo4j"
+    for proto in (QueryStore, IndexStore, VectorStore, SummaryStore, CommunityStore, GraphReadStore, GraphStore):
+        assert isinstance(store, proto)
+    assert isinstance(create_entity_resolver(store), Neo4jEntityResolver)
+    assert isinstance(create_community_detector(store), Neo4jCommunityDetector)
 
 
 def test_create_vector_index_executes_direct_cypher_with_escaped_identifiers():
@@ -876,6 +733,8 @@ def test_mark_community_report_failed_sets_status():
         "cid": "community:1",
         "level": 0,
         "error": "bad json",
+        "expected_generation": None,
+        "lock_token": params["lock_token"],
     }
 
 
@@ -986,58 +845,3 @@ def test_fetch_entity_context_custom_query_wins_over_ranking():
     query = driver.calls[-1][0]
     assert "RETURN node AS context_row" in query
     assert "source_score" not in query
-
-
-def test_private_detection_entrypoint_matches_the_public_arguments():
-    public = inspect.signature(Neo4jGraphStore.detect_communities).parameters
-    private = inspect.signature(
-        Neo4jGraphStore._detect_communities_with_generation
-    ).parameters
-    assert list(private.values()) == list(public.values())
-
-
-def test_detect_communities_returns_stats_without_the_generation(monkeypatch):
-    import recon_graphrag.communities.neo4j.detection as detection_module
-
-    captured = {}
-
-    class FakeDetector:
-        def __init__(self, graph_store, **kwargs):
-            captured["graph_store"] = graph_store
-            captured["kwargs"] = kwargs
-
-        def _detect_with_generation(self):
-            captured["invoked"] = True
-            return [{"community_id": "c", "level": 0}], "generation-token"
-
-    monkeypatch.setattr(detection_module, "CommunityDetector", FakeDetector)
-    driver = FakeDriver()
-    store = Neo4jGraphStore(cast(neo4j.Driver, driver))
-
-    result = store.detect_communities("graph-a", max_levels=2)
-
-    assert result == [{"community_id": "c", "level": 0}]
-    assert captured["invoked"] is True
-    assert captured["graph_store"] is store
-    assert captured["kwargs"]["max_levels"] == 2
-    assert captured["kwargs"]["graph_name"] == "graph-a"
-
-
-def test_private_detection_entrypoint_returns_stats_and_generation(monkeypatch):
-    import recon_graphrag.communities.neo4j.detection as detection_module
-
-    class FakeDetector:
-        def __init__(self, graph_store, **kwargs):
-            self.kwargs = kwargs
-
-        def _detect_with_generation(self):
-            return [{"community_id": "c", "level": 0}], "generation-token"
-
-    monkeypatch.setattr(detection_module, "CommunityDetector", FakeDetector)
-    driver = FakeDriver()
-    store = Neo4jGraphStore(cast(neo4j.Driver, driver))
-
-    stats, generation = store._detect_communities_with_generation("graph-a", random_seed=7)
-
-    assert stats == [{"community_id": "c", "level": 0}]
-    assert generation == "generation-token"

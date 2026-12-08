@@ -7,11 +7,9 @@ from typing import Any, cast
 import pytest
 
 from recon_graphrag.communities.memgraph.detection import (
-    CommunityDetector as MemgraphDetector,
+    MemgraphCommunityDetector as MemgraphDetector,
 )
-from recon_graphrag.communities.neo4j.detection import (
-    CommunityDetector as Neo4jDetector,
-)
+from recon_graphrag.communities.neo4j.detection import Neo4jCommunityDetector as Neo4jDetector
 from recon_graphrag.graphdb.base import GraphStore
 from tests.communities.memgraph.test_memgraph_detection import (
     FakeGraphStore as MemgraphFake,

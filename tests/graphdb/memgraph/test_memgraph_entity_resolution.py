@@ -8,9 +8,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest  # pyright: ignore[reportMissingImports]
 
-from recon_graphrag.graphdb.memgraph.entity_resolution import (
-    _EntityRecord,
-    _MemgraphEntityResolver,
+from recon_graphrag.resolution.candidates import _EntityRecord
+from recon_graphrag.resolution.memgraph.resolver import (
+    MemgraphEntityResolver as _MemgraphEntityResolver,
 )
 
 
@@ -549,7 +549,7 @@ def test_memgraph_rewire_protects_structural_edges_and_preserves_domain_edge_ide
 
 
 def test_memgraph_merge_preserves_scalar_bookkeeping_and_clears_embedding_fingerprints():
-    from recon_graphrag.graphdb.entity_resolution import _EntityRecord
+    from recon_graphrag.resolution.candidates import _EntityRecord
 
     store = FakeGraphStore(rows=[])
     resolver = _MemgraphEntityResolver(store)

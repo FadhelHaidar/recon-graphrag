@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from recon_graphrag.graphdb.neo4j.entity_resolution import _Neo4jEntityResolver
+from recon_graphrag.resolution.neo4j.resolver import Neo4jEntityResolver as _Neo4jEntityResolver
 
 
 class FakeGraphStore:
@@ -55,7 +55,7 @@ def test_neo4j_merge_requires_transaction_support():
 
 
 def test_neo4j_summary_failure_rolls_back_only_its_group():
-    from recon_graphrag.graphdb.entity_resolution import _EntityRecord
+    from recon_graphrag.resolution.candidates import _EntityRecord
 
     class Store(FakeGraphStore):
         def __init__(self):
@@ -1101,10 +1101,10 @@ async def test_neo4j_merge_excludes_structural_edges_clears_fingerprints_and_rem
 
 
 def test_neo4j_merge_retries_on_retryable_write_error(monkeypatch):
-    from recon_graphrag.graphdb.entity_resolution import _EntityRecord
+    from recon_graphrag.resolution.candidates import _EntityRecord
 
     monkeypatch.setattr(
-        "recon_graphrag.graphdb.neo4j.entity_resolution.time.sleep",
+        "recon_graphrag.resolution.base.time.sleep",
         lambda _seconds: None,
     )
 

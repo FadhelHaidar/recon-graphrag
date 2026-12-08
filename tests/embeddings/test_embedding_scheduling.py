@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from recon_graphrag.embeddings import EntityEmbedder
+from recon_graphrag.pipelines import EntityEmbedder
 from recon_graphrag.graphdb.base import GraphStore
 
 

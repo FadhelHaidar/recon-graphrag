@@ -2,16 +2,10 @@
 
 import pytest
 
-from recon_graphrag.graphdb.entity_resolution import (
-    BaseEntityResolver,
-    _EntityRecord,
-)
-from recon_graphrag.graphdb.memgraph.entity_resolution import (
-    _normalize_name as normalize_memgraph_name,
-)
-from recon_graphrag.graphdb.neo4j.entity_resolution import (
-    _normalize_name as normalize_neo4j_name,
-)
+from recon_graphrag.resolution.base import BaseEntityResolver
+from recon_graphrag.resolution.candidates import _EntityRecord
+from recon_graphrag.resolution.candidates import _normalize_name as normalize_memgraph_name
+from recon_graphrag.resolution.candidates import _normalize_name as normalize_neo4j_name
 
 
 @pytest.mark.parametrize(
@@ -130,7 +124,7 @@ async def test_normalized_dispatch_preserves_conflict_configuration(conflicts):
 
 
 def test_build_alias_groups_merges_multiple_aliases_and_alias_to_alias():
-    from recon_graphrag.graphdb.entity_resolution import _normalize_name
+    from recon_graphrag.resolution.candidates import _normalize_name
 
     # Case 1: canonical + multiple aliases merge in a single group.
     entities_with_canonical = [
@@ -167,7 +161,7 @@ def test_build_alias_groups_merges_multiple_aliases_and_alias_to_alias():
 
 
 def test_acronym_match_and_candidate_index_parity():
-    from recon_graphrag.graphdb.entity_resolution import (
+    from recon_graphrag.resolution.candidates import (
         _FuzzyCandidateIndex,
         _normalize_name,
         _scan_candidates,
@@ -203,7 +197,7 @@ def test_acronym_match_and_candidate_index_parity():
 
 
 def test_rescue_dropped_pairs_is_bounded_and_rescues_acronyms():
-    from recon_graphrag.graphdb.entity_resolution import _normalize_name
+    from recon_graphrag.resolution.candidates import _normalize_name
 
     resolver = ContractResolver([])
     anchor = _EntityRecord(1, "e1", "g1", "Organization", "Alpha", _normalize_name("Alpha"), {})
@@ -239,7 +233,7 @@ def test_rescue_dropped_pairs_is_bounded_and_rescues_acronyms():
 
 @pytest.mark.asyncio
 async def test_hybrid_merge_skips_redundant_llm_merge_summarization():
-    from recon_graphrag.graphdb.entity_resolution import _normalize_name
+    from recon_graphrag.resolution.candidates import _normalize_name
 
     rows = [
         _EntityRecord(

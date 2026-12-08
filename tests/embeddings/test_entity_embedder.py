@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from recon_graphrag.embeddings import EntityEmbedder
-from recon_graphrag.entity_text import entity_embedding_fingerprint, text_fingerprint
+from recon_graphrag.pipelines import EntityEmbedder
+from recon_graphrag.models.text import entity_embedding_fingerprint, text_fingerprint
 from recon_graphrag.graphdb.base import GraphStore
 
 
@@ -154,7 +154,7 @@ class StalenessFakeGraphStore:
 
 
 def _stored_entity(entity_id, name, description, **extra):
-    from recon_graphrag.entity_text import entity_embedding_fingerprint
+    from recon_graphrag.models.text import entity_embedding_fingerprint
 
     fingerprint = entity_embedding_fingerprint(
         labels=["Movie"], name=name, description=description
@@ -182,7 +182,7 @@ async def test_changed_description_is_reembedded(fake_embedder):
     assert store.upserted == []  # fresh vector: nothing to do
 
     # The writer re-ingested the document and recorded the new expected text.
-    from recon_graphrag.entity_text import entity_embedding_fingerprint
+    from recon_graphrag.models.text import entity_embedding_fingerprint
 
     entity["description"] = "a fresh summary"
     entity["embedding_input_fingerprint"] = entity_embedding_fingerprint(
@@ -278,7 +278,7 @@ async def test_embedding_failure_logs_no_entity_name_or_provider_payload(caplog)
     embedder.async_embed_query = AsyncMock(side_effect=RuntimeError(payload))
 
     with caplog.at_level(
-        logging.DEBUG, logger="recon_graphrag.embeddings.entities"
+        logging.DEBUG, logger="recon_graphrag.pipelines.entity_embedder"
     ):
         await EntityEmbedder(cast(GraphStore, store), embedder).embed_entities(
             batch_size=500

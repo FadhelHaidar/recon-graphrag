@@ -15,6 +15,10 @@ import pytest
 
 from recon_graphrag.llm import LLMResponse
 from recon_graphrag.models.artifacts import Citation
+from recon_graphrag.retrieval._drift_helpers import (
+    primer_report_keys,
+    replace_primer_report_aliases,
+)
 from recon_graphrag.retrieval.drift_types import DriftSearchConfig
 from recon_graphrag.retrieval.search_drift import DriftSearchRetriever
 
@@ -83,6 +87,8 @@ class FakeGraphStore:
         self.calls.append(("execute_query", {"query": query.strip()[:60], "params": params}))
         if "RETURN max(c.level) AS level" in query:
             return [{"level": 2}]
+        if "FROM_CHUNK" in query and "Chunk" in query:
+            return [{"chunk_id": "chunk:1", "text": "Alice directed Inception in 2010.", "linked_entities": ["a"]}]
         return []
 
     def resolve_chunk_citations(self, graph_name, chunk_ids):
@@ -103,6 +109,9 @@ class FakeGraphStore:
             ("vector_search_community_reports", {"top_k": top_k, "level": level})
         )
         return self._reports[:top_k]
+
+    def get_claims_for_entities(self, graph_name, entity_ids):
+        return []
 
 
 class FakeEmbedder:
@@ -515,7 +524,7 @@ class TestDriftUnrestrictedReports:
             {"id": "report:collision", "level": 1},
         ]
 
-        keys = DriftSearchRetriever._primer_report_keys(reports)
+        keys = primer_report_keys(reports)
 
         assert keys == {
             ("report:collision", 0): "selected-report:0:",
@@ -534,7 +543,7 @@ class TestDriftUnrestrictedReports:
             "keep not-selected-report:0 and report:selected-report:0"
         )
 
-        replaced = DriftSearchRetriever._replace_primer_report_aliases(text, aliases)
+        replaced = replace_primer_report_aliases(text, aliases)
 
         assert replaced == (
             "report:shared (level 1) then report:shared (level 0); "
@@ -1003,7 +1012,7 @@ class TestDriftTraversal:
                 }),
             ]
         )
-        config = DriftSearchConfig(use_hyde=False, action_use_mixed_context=False)
+        config = DriftSearchConfig(use_hyde=False)
         retriever = DriftSearchRetriever(cast(Any, store), cast(Any, llm), cast(Any, FakeEmbedder()), config=config)
 
         result = await retriever.search("query", top_k=2)
@@ -1032,7 +1041,7 @@ class TestDriftTraversal:
                 }),
             ]
         )
-        config = DriftSearchConfig(use_hyde=False, action_use_mixed_context=False)
+        config = DriftSearchConfig(use_hyde=False)
         retriever = DriftSearchRetriever(cast(Any, store), cast(Any, llm), cast(Any, FakeEmbedder()), config=config)
 
         result = await retriever.search("query", top_k=2)
@@ -1084,7 +1093,6 @@ class TestDriftPromptCustomization:
             reduce_prompt=custom_prompt,
             config=DriftSearchConfig(
                 use_hyde=False,
-                action_use_mixed_context=False,
                 reduce_budget_tokens=len(high) + len(primer),
             ),
             token_counter=CharacterCounter(),
@@ -1220,25 +1228,9 @@ def _citation_failures(result):
 
 class TestDriftCitationDegradation:
     @pytest.mark.asyncio
-    async def test_action_records_citation_warning_non_mixed(self):
-        retriever = DriftSearchRetriever(cast(Any, BrokenCitationStore()), cast(Any, _follow_up_llm()), cast(Any, FakeEmbedder()), config=DriftSearchConfig(
-            use_hyde=False, action_use_mixed_context=False, max_rounds=1
-        ),)
-
-        result = await retriever.search("Who directed Inception?", top_k=2)
-
-        failures = _citation_failures(result)
-        assert failures
-        assert all(failure["stage"] in {"chunk", "reference"} for failure in failures)
-        assert result.metadata["citation_warnings"] == failures
-        assert "hunter2" not in str(failures)
-        # Degraded citations must not abort the action.
-        assert result.metadata["drift_trace"]["actions"][-1]["status"] == "completed"
-
-    @pytest.mark.asyncio
     async def test_action_records_citation_warning_mixed(self):
         retriever = DriftSearchRetriever(cast(Any, BrokenCitationStore()), cast(Any, _follow_up_llm()), cast(Any, FakeEmbedder()), config=DriftSearchConfig(
-            use_hyde=False, action_use_mixed_context=True, max_rounds=1
+            use_hyde=False, max_rounds=1
         ),)
 
         result = await retriever.search("Who directed Inception?", top_k=2)
@@ -1253,7 +1245,7 @@ class TestDriftCitationDegradation:
         store = MixedFakeGraphStore()
         llm = _follow_up_llm()
         retriever = DriftSearchRetriever(cast(Any, store), cast(Any, llm), cast(Any, FakeEmbedder()), config=DriftSearchConfig(
-            use_hyde=False, action_use_mixed_context=True, max_rounds=1
+            use_hyde=False, max_rounds=1
         ),)
 
         await retriever.search(
@@ -1312,7 +1304,7 @@ class TestDriftMixedCitations:
         retriever = DriftSearchRetriever(
             cast(Any, store), cast(Any, _follow_up_llm()), cast(Any, FakeEmbedder()),
             config=DriftSearchConfig(
-                use_hyde=False, action_use_mixed_context=True, max_rounds=1
+                use_hyde=False, max_rounds=1
             ),
         )
 
@@ -1321,21 +1313,6 @@ class TestDriftMixedCitations:
         assert [citation.chunk_id for citation in result.citations] == ["chunk:packed"]
         # The first resolution is the builder's: no preliminary chunk lookup.
         assert store.resolutions[0] == ["chunk:packed"]
-
-    @pytest.mark.asyncio
-    async def test_non_mixed_action_resolves_entity_chunks(self):
-        store = PackedContextStore()
-        retriever = DriftSearchRetriever(
-            cast(Any, store), cast(Any, _follow_up_llm()), cast(Any, FakeEmbedder()),
-            config=DriftSearchConfig(
-                use_hyde=False, action_use_mixed_context=False, max_rounds=1
-            ),
-        )
-
-        result = await retriever.search("Who directed Inception?", top_k=2)
-
-        assert store.resolutions[0] == ["chunk:1"]
-        assert "chunk:1" in [citation.chunk_id for citation in result.citations]
 
 
 def _prompt_action_question(prompt: str) -> str | None:
@@ -1392,7 +1369,7 @@ class FailingEmbedder(FakeEmbedder):
 
 def _scheduling_retriever(llm, embedder=None, **config_kwargs):
     config = DriftSearchConfig(
-        use_hyde=False, action_use_mixed_context=False, **config_kwargs
+        use_hyde=False, **config_kwargs
     )
     return DriftSearchRetriever(
         cast(Any, FakeGraphStore()),

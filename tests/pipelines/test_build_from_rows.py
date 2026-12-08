@@ -282,11 +282,12 @@ async def test_text_columns_skips_self_link_when_llm_uses_opaque_id(mapping, fak
 
 def test_hash_rows_matches_joined_row_text_sha256():
     from recon_graphrag.extraction.structured import row_text
+    from recon_graphrag.pipelines._pipeline_helpers import hash_rows
 
     expected = hashlib.sha256(
         "\n\n".join(row_text(row) for row in ROWS).encode("utf-8")
     ).hexdigest()
-    assert GraphBuilderPipeline._hash_rows(ROWS) == expected
+    assert hash_rows(ROWS) == expected
 
 
 @pytest.mark.asyncio
@@ -820,7 +821,10 @@ async def test_structured_custom_identity_retains_conflicts_and_unions_schema_li
 @pytest.mark.asyncio
 async def test_extraction_override_does_not_replace_direct_assembly_rules(fake_writer):
     from recon_graphrag.extraction.schema import PropertyType
-    from recon_graphrag.extraction.types import ExtractedNode, GraphExtraction
+    from recon_graphrag.extraction.types import (
+        ExtractedNode,
+        GraphExtraction,
+    )
 
     mapping = RowMapping(entities=[ColumnEntity(
         "Person", "identifier", {"name": "name", "tags": "tags"},
@@ -850,7 +854,10 @@ async def test_extraction_override_does_not_replace_direct_assembly_rules(fake_w
 @pytest.mark.asyncio
 async def test_implicit_typed_row_identity_matches_llm_identity(fake_writer):
     from recon_graphrag.extraction.schema import PropertyType
-    from recon_graphrag.extraction.types import ExtractedNode, GraphExtraction
+    from recon_graphrag.extraction.types import (
+        ExtractedNode,
+        GraphExtraction,
+    )
 
     mapping = RowMapping([ColumnEntity(
         "Thing", "key", types={"record_key": "INTEGER"}, identity_property="record_key",

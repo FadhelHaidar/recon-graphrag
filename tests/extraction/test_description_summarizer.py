@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from recon_graphrag.extraction import description_summarizer as module
-from recon_graphrag.extraction.description_summarizer import (
+from recon_graphrag.pipelines import summarizer as module
+from recon_graphrag.pipelines.summarizer import (
     DescriptionSummarizationError,
     DescriptionSummarizer,
 )

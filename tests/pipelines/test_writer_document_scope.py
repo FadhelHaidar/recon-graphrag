@@ -12,9 +12,9 @@ from typing import cast
 
 import pytest
 
-from recon_graphrag.extraction.types import GraphDocument
+from recon_graphrag.models.graph import GraphDocument
 from recon_graphrag.graphdb.base import GraphStore
-from recon_graphrag.pipelines.writer import CypherGraphWriter
+from recon_graphrag.graphdb.writer import CypherGraphWriter
 from tests.pipelines.test_writer_replacement import build_document
 from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
 

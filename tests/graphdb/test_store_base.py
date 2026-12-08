@@ -155,6 +155,8 @@ def test_base_store_mark_community_report_failed_sets_status():
         "cid": "community:1",
         "level": 0,
         "error": "bad json",
+        "expected_generation": None,
+        "lock_token": params["lock_token"],
     }
 
 
@@ -175,34 +177,40 @@ def test_base_store_claim_and_citation_reads_are_graph_scoped():
 
 
 def test_community_vector_upsert_is_graph_and_level_scoped():
-    store = FakeBaseStore()
+    from recon_graphrag.models.text import report_embedding_fingerprint
 
-    store.upsert_community_report_vectors(
-        ["community:1"], [[0.1, 0.2]], "graph-a", [2]
-    )
+    store = FakeBaseStore()
+    pair = {
+        "id": "community:1",
+        "level": 2,
+        "title": "Title",
+        "report_text": "Body",
+        "generation": "gen-1",
+        "embedding_revision": 0,
+        "content_fingerprint": report_embedding_fingerprint("Title", "Body"),
+        "vector": [0.1, 0.2],
+        "new_embedding_revision": 1,
+    }
+    store.upsert_community_report_vectors("graph-a", [pair], model_fingerprint="m1")
 
     query, params = store.calls[-1]
     assert "graph_name: $graph_name" in query
     assert "level: pair.level" in query
-    assert params == {
-        "graph_name": "graph-a",
-        "pairs": [
-            {"node_id": "community:1", "level": 2, "vector": [0.1, 0.2]}
-        ],
-    }
+    assert params["graph_name"] == "graph-a"
+    assert params["pairs"] == [pair]
 
 
 def test_base_store_graph_scoped_backfill_and_validation_use_graph_name():
     store = FakeBaseStore()
 
-    store._backfill_descriptions_for_graph("graph-a")
+    store.backfill_descriptions("graph-a")
     query, params = store.calls[-1]
     assert "MATCH (e:__Entity__ {graph_name: $graph_name})" in query
     assert "SET e.description = ''" in query
     assert params == {"graph_name": "graph-a"}
 
     store.calls.clear()
-    counts = store._validate_graph_build_for_graph("graph-b")
+    counts = store.validate_graph_build("graph-b")
     assert set(counts) == {
         "entity_count",
         "chunk_count",

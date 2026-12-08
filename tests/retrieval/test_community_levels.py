@@ -30,6 +30,9 @@ class FakeGraphStore:
     def vector_search(self, index_name, query_vector, k, label=None, filters=None):
         return [{"id": "a", "score": 0.8}]
 
+    def get_claims_for_entities(self, graph_name, entity_ids):
+        return []
+
     def keyword_search(self, index_name, query_text, k, label=None, filters=None):
         return [{"id": "a", "score": 1.0}]
 
@@ -65,7 +68,7 @@ class FakeLLM:
     def __init__(self):
         self.prompts = []
 
-    async def ainvoke(self, prompt):
+    async def ainvoke(self, prompt, **kwargs):
         self.prompts.append(prompt)
         return LLMResponse(content="answer")
 

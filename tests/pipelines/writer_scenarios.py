@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from recon_graphrag.extraction.types import (
+from recon_graphrag.models.graph import (
     ChunkRecord,
     DocumentRecord,
     EntityRecord,

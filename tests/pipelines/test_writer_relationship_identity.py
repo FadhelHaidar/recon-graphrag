@@ -14,9 +14,10 @@ from typing import Any, cast
 
 import pytest
 
-from recon_graphrag.extraction.types import GraphDocument
+from recon_graphrag.models.graph import GraphDocument
+from recon_graphrag.graphdb._writer_helpers import build_relationship_rows
 from recon_graphrag.graphdb.base import GraphStore
-from recon_graphrag.pipelines.writer import CypherGraphWriter
+from recon_graphrag.graphdb.writer import CypherGraphWriter
 from tests.pipelines.test_writer_replacement import (
     _mutation_queries,
     build_document,
@@ -311,19 +312,17 @@ def _logical_document() -> GraphDocument:
 
 def test_relationship_rows_keep_the_stored_id_for_the_same_logical_edge() -> None:
     """A different incoming ID must not rename the stored logical edge."""
-    writer = make_writer(StatefulFakeGraphStore())
     document = _logical_document()
 
-    rows = writer._relationship_rows(document, _state([_stored_row(rel_id="stored-id")]))
+    rows = build_relationship_rows(document, _state([_stored_row(rel_id="stored-id")]))
 
     assert [row["id"] for row in rows] == ["stored-id"]
 
 
 def test_relationship_rows_keep_the_incoming_id_for_a_new_logical_edge() -> None:
-    writer = make_writer(StatefulFakeGraphStore())
     document = _logical_document()
 
-    rows = writer._relationship_rows(
+    rows = build_relationship_rows(
         document,
         _state([_stored_row(rel_id="other-id", target_id="person:3")]),
     )

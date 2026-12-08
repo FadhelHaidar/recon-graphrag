@@ -112,7 +112,7 @@ def test_entity_summary_prompt_without_attributes_unchanged():
 
 
 def test_summarizer_filters_bookkeeping_properties():
-    from recon_graphrag.extraction.description_summarizer import DescriptionSummarizer
+    from recon_graphrag.pipelines.summarizer import DescriptionSummarizer
 
     summarizer = DescriptionSummarizer.__new__(DescriptionSummarizer)
     props = summarizer._context_properties(

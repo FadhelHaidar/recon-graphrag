@@ -4,7 +4,9 @@ import threading
 from contextlib import contextmanager
 from typing import Any, cast
 
-from recon_graphrag.communities.neo4j.detection import CommunityDetector
+from recon_graphrag.communities.neo4j.detection import (
+    Neo4jCommunityDetector as CommunityDetector,
+)
 from recon_graphrag.graphdb.base import GraphStore
 
 GENERATION_CONSTRAINT = {
@@ -424,7 +426,7 @@ def test_detection_returns_stats_and_the_invocation_generation_token():
     store = FakeGraphStore()
     detector = CommunityDetector(cast(GraphStore, store), graph_name="movie-graph")
 
-    stats, token = detector._detect_with_generation()
+    stats, token = detector.detect_with_generation()
 
     assert stats[0]["community_id"] == "10"
     membership_params = [
@@ -440,8 +442,8 @@ def test_two_detections_mint_distinct_generation_tokens():
     store = FakeGraphStore()
     detector = CommunityDetector(cast(GraphStore, store), graph_name="movie-graph")
 
-    _, first = detector._detect_with_generation()
-    _, second = detector._detect_with_generation()
+    _, first = detector.detect_with_generation()
+    _, second = detector.detect_with_generation()
 
     assert first != second
 
@@ -661,7 +663,10 @@ def test_repeated_community_ids_keep_every_hierarchy_level():
         },
     ]
 
-    membership_rows, parent_edges = detector._build_hierarchy_rows(leiden_results)
+    paths = detector._paths_from_leiden(leiden_results)
+    _, membership_rows, parent_edges = detector._build_hierarchy_rows(
+        paths, entity_id_key="entity_element_id"
+    )
 
     memberships: dict[str, dict[int, str]] = {}
     for row in membership_rows:

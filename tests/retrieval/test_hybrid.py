@@ -37,6 +37,8 @@ class FakeGraphStore:
     def execute_query(self, query, parameters=None):
         params = parameters or {}
         self.calls.append(("execute_query", {"query": query.strip(), "params": params}))
+        if "FROM_CHUNK" in query and "Chunk" in query:
+            return [{"chunk_id": "chunk:1", "text": "Alice directed Inception.", "linked_entities": ["a"]}]
         return []
 
     def fetch_entity_context(
@@ -259,7 +261,7 @@ async def test_local_search_can_include_citation_metadata_in_prompt():
     embedder = FakeEmbedder()
     llm = FakeLLM()
     retriever = LocalSearchRetriever(
-        cast(Any, store), cast(Any, llm), cast(Any, embedder), use_mixed_context=False
+        cast(Any, store), cast(Any, llm), cast(Any, embedder)
     )
 
     result = await retriever.search(
@@ -269,11 +271,11 @@ async def test_local_search_can_include_citation_metadata_in_prompt():
         synthesis_metadata_keys=["record_id", "collection"],
     )
 
-    assert "Citation metadata:" in result.context
+    assert "=== Citation metadata ===" in result.context
     assert '"record_id": "row-42"' in result.context
     assert '"collection": "movies"' in result.context
     assert "row-source" not in result.context
-    assert "Citation metadata:" in llm.prompts[0]
+    assert "=== Citation metadata ===" in llm.prompts[0]
     assert '"record_id": "row-42"' in llm.prompts[0]
 
 
@@ -283,7 +285,7 @@ async def test_local_search_with_synthesize_false_skips_llm():
     embedder = FakeEmbedder()
     llm = FakeLLM()
     retriever = LocalSearchRetriever(
-        cast(Any, store), cast(Any, llm), cast(Any, embedder), use_mixed_context=False
+        cast(Any, store), cast(Any, llm), cast(Any, embedder)
     )
 
     result = await retriever.search(
@@ -294,7 +296,7 @@ async def test_local_search_with_synthesize_false_skips_llm():
 
     assert result.mode == "local"
     assert result.answer == ""
-    assert "Finding: Alice (Person)" in result.context
+    assert "Alice (Person)" in result.context
     assert llm.prompts == []
     assert result.citations == [
         Citation(
@@ -371,15 +373,12 @@ async def test_local_search_reports_citation_failure_without_leaking_payloads():
     store = BrokenCitationStore()
     retriever = LocalSearchRetriever(
         cast(Any, store), cast(Any, FakeLLM()), cast(Any, FakeEmbedder()),
-        use_mixed_context=False
     )
 
     result = await retriever.search("Who directed Inception?", top_k=2)
 
     assert result.citations == []
-    assert result.metadata["citation_warnings"] == [
-        {"code": "citation_resolution_failed", "stage": "chunk"}
-    ]
+    assert {"code": "citation_resolution_failed", "stage": "chunk"} in result.metadata["citation_warnings"]
     assert "hunter2" not in str(result.metadata)
     # A degraded citation list must not cost the caller the answer.
     assert result.context

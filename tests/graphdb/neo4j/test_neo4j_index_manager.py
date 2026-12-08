@@ -186,58 +186,7 @@ def test_index_manager_create_indexes_uses_graph_store_methods():
         and "REQUIRE g.graph_name IS UNIQUE" in query
         for query, _ in constraint_calls
     )
-    # F8: per-label uid uniqueness for Document/Chunk/__Entity__/Claim.
     assert sum("REQUIRE n.uid IS UNIQUE" in c[0] for c in constraint_calls) == 4
-
-
-@pytest.mark.asyncio
-async def test_index_manager_resolve_entities_normalized_forwards_graph_name():
-    store = FakeGraphStore(apoc_available=True)
-    manager = IndexManager(cast(GraphStore, store))
-
-    result = await manager.resolve_entities_normalized(
-        graph_name="movie-graph",
-        dry_run=True,
-    )
-
-    assert result["strategy"] == "normalized"
-    assert result["merged_groups"] == 1
-    load_call = next(
-        call
-        for call in store.calls
-        if "MATCH (e:__Entity__)" in call[0] and "elementId(e) AS node_id" in call[0]
-    )
-    assert load_call[1]["graph_name"] == "movie-graph"
-
-
-@pytest.mark.asyncio
-async def test_index_manager_resolve_entities_hybrid_uses_embedder():
-    store = FakeGraphStore(apoc_available=True)
-    embedder = cast(Any, object())
-    manager = IndexManager(cast(GraphStore, store), embedder=embedder)
-    captured = {}
-
-    class CapturingResolver:
-        def __init__(self, graph_store):
-            self.graph_store = graph_store
-
-        async def resolve_hybrid(self, **kwargs):
-            captured["kwargs"] = kwargs
-            return {"strategy": "hybrid"}
-
-    import recon_graphrag.graphdb.neo4j.index_manager as im
-
-    original_resolver = im._Neo4jEntityResolver
-    im._Neo4jEntityResolver = CapturingResolver
-    try:
-        await manager.resolve_entities_hybrid(
-            graph_name="movie-graph",
-            dry_run=True,
-        )
-    finally:
-        im._Neo4jEntityResolver = original_resolver
-
-    assert captured["kwargs"]["embedder"] is embedder
 
 
 def test_create_indexes_adds_the_generation_constraint():

@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import pytest
 
-from recon_graphrag.communities.neo4j.detection import CommunityDetector
+from recon_graphrag.communities.neo4j.detection import (
+    Neo4jCommunityDetector as CommunityDetector,
+)
 from recon_graphrag.graphdb._community_publication import (
     new_community_generation_token,
     replace_community_hierarchy,

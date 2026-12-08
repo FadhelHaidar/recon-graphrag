@@ -16,7 +16,7 @@ import pytest
 from recon_graphrag.graphdb.memgraph.store import MemgraphGraphStore
 from recon_graphrag.graphdb.neo4j.store import Neo4jGraphStore
 from recon_graphrag.llm import LLMResponse
-from recon_graphrag.retrieval._queries import (
+from recon_graphrag.graphdb.queries import (
     DEFAULT_RETRIEVAL_LIMIT,
     drift_retrieval_query,
     local_retrieval_query,
@@ -133,20 +133,10 @@ def test_store_limit_defaults_are_unlimited_and_caller_can_narrow():
     assert narrowed == {"rel_limit": 4, "source_limit": 2}
 
 
-@pytest.mark.parametrize(
-    "module_path",
-    [
-        "recon_graphrag.retrieval.neo4j.queries",
-        "recon_graphrag.retrieval.memgraph.queries",
-    ],
-)
-def test_backend_default_constants_stay_referenceable(module_path):
-    """Exported DEFAULT_* constants keep parsing with the new limit params."""
-    import importlib
-
-    module = importlib.import_module(module_path)
-    for name in ("DEFAULT_LOCAL_RETRIEVAL_QUERY", "DEFAULT_DRIFT_RETRIEVAL_QUERY"):
-        query = getattr(module, name)
+def test_backend_default_constants_stay_referenceable():
+    """Shared retrieval query builders keep parsing with the limit params."""
+    for builder in (local_retrieval_query, drift_retrieval_query):
+        query = builder(order_by_score=False)
         assert "LIMIT $rel_limit" in query
         assert "LIMIT $source_limit" in query
 
@@ -176,7 +166,7 @@ def test_real_store_merges_limits_without_overriding_reserved_parameters(store_t
 
 async def test_local_search_pushes_limits_into_query_params():
     store = CapturingStore()
-    retriever = LocalSearchRetriever(cast(Any, store), cast(Any, FakeLLM()), cast(Any, FakeEmbedder()), use_mixed_context=False)
+    retriever = LocalSearchRetriever(cast(Any, store), cast(Any, FakeLLM()), cast(Any, FakeEmbedder()))
 
     await retriever.search("who?", synthesize_response=False)
 
@@ -224,7 +214,6 @@ async def test_local_search_limits_are_configurable_and_overridable():
         cast(Any, store),
         cast(Any, FakeLLM()),
         cast(Any, FakeEmbedder()),
-        use_mixed_context=False,
         top_k_relationships=4,
         top_k_sources=2,
     )
@@ -241,7 +230,7 @@ async def test_local_search_limits_are_configurable_and_overridable():
 
 async def test_local_search_mixed_path_sends_the_same_limits():
     store = CapturingStore()
-    retriever = LocalSearchRetriever(cast(Any, store), cast(Any, FakeLLM()), cast(Any, FakeEmbedder()), use_mixed_context=True)
+    retriever = LocalSearchRetriever(cast(Any, store), cast(Any, FakeLLM()), cast(Any, FakeEmbedder()))
 
     result = await retriever.search(
         "who?", synthesize_response=False, token_budget=500

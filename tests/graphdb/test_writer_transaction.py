@@ -10,7 +10,7 @@ import pytest
 
 from recon_graphrag.graphdb.memgraph.store import MemgraphGraphStore
 from recon_graphrag.graphdb.neo4j.store import Neo4jGraphStore
-from recon_graphrag.pipelines.writer import CypherGraphWriter
+from recon_graphrag.graphdb.writer import CypherGraphWriter
 from tests.pipelines.writer_scenarios import (
     StatefulFakeGraphStore,
     make_graph_document,
@@ -93,10 +93,10 @@ def test_document_write_is_one_transaction(store_and_session, failing_write):
     session.fail_on = failing_write
 
     if failing_write is None:
-        store.write_graph_document(make_graph_document())
+        CypherGraphWriter(store).write_graph_document(make_graph_document())
     else:
         with pytest.raises(RuntimeError, match="connection dropped"):
-            store.write_graph_document(make_graph_document())
+            CypherGraphWriter(store).write_graph_document(make_graph_document())
 
     assert len(session.transactions) == 1
     transaction = session.transactions[0]
@@ -108,7 +108,7 @@ def test_document_write_is_one_transaction(store_and_session, failing_write):
 
 @pytest.mark.parametrize("fail_on", [None])
 def test_validation_error_rolls_back_before_writing(store_and_session, fail_on):
-    from recon_graphrag.extraction.types import (
+    from recon_graphrag.models.graph import (
         ChunkRecord,
         DocumentRecord,
         EntityRecord,
@@ -136,7 +136,7 @@ def test_validation_error_rolls_back_before_writing(store_and_session, fail_on):
     )
 
     with pytest.raises(ValueError, match="person:ghost"):
-        store.write_graph_document(document)
+        CypherGraphWriter(store).write_graph_document(document)
 
     assert session.transactions[0].rolled_back is True
     assert not session.queries
@@ -178,7 +178,7 @@ def _flaky_store(name: str, failures: int) -> tuple[Any, FlakySession]:
 def test_deadlock_is_retried_inside_the_writer(name):
     store, session = _flaky_store(name, failures=1)
 
-    store.write_graph_document(make_graph_document())
+    CypherGraphWriter(store).write_graph_document(make_graph_document())
 
     assert len(session.transactions) == 2
     assert session.transactions[0].rolled_back is True
@@ -190,7 +190,7 @@ def test_deadlock_is_retried_inside_the_writer(name):
 def test_lock_batch_precedes_the_authoritative_state_read(store_and_session):
     store, session = store_and_session
 
-    store.write_graph_document(make_graph_document())
+    CypherGraphWriter(store).write_graph_document(make_graph_document())
 
     assert not session.queries
     queries = session.transactions[0].queries
@@ -385,7 +385,7 @@ def test_persistent_deadlock_surfaces_after_bounded_retries(name):
     store, session = _flaky_store(name, failures=99)
 
     with pytest.raises(DeadlockError):
-        store.write_graph_document(make_graph_document())
+        CypherGraphWriter(store).write_graph_document(make_graph_document())
 
     assert len(session.transactions) == 3
     assert all(transaction.rolled_back for transaction in session.transactions)
@@ -426,7 +426,7 @@ def test_unique_constraint_race_is_retried(error):
     session = ConstraintSession(error, failures=1)
     store = Neo4jGraphStore(cast(Any, FakeDriver(session)))
 
-    store.write_graph_document(make_graph_document())
+    CypherGraphWriter(store).write_graph_document(make_graph_document())
 
     assert len(session.transactions) == 2
     assert session.transactions[0].rolled_back is True
@@ -439,7 +439,7 @@ def test_unrelated_constraint_error_is_not_retried():
     store = Neo4jGraphStore(cast(Any, FakeDriver(session)))
 
     with pytest.raises(ValueError):
-        store.write_graph_document(make_graph_document())
+        CypherGraphWriter(store).write_graph_document(make_graph_document())
 
     assert len(session.transactions) == 1
 
@@ -468,8 +468,8 @@ class RetryOnceStatefulStore(StatefulFakeGraphStore):
         yield self
 
 
-def test_replacement_rows_are_rebuilt_for_every_attempt():
-    from recon_graphrag.pipelines.writer import CypherGraphWriter
+def test_replacement_rows_are_rebuilt_for_every_attempt(monkeypatch):
+    import recon_graphrag.graphdb.writer as writer_mod
     from tests.pipelines.test_writer_replacement import build_document
 
     store = RetryOnceStatefulStore()
@@ -482,14 +482,14 @@ def test_replacement_rows_are_rebuilt_for_every_attempt():
     store.lock_releases.clear()
 
     calls: list[tuple[Any, list[dict[str, Any]]]] = []
-    original = writer._rebuild_entity_rows
+    original = writer_mod.build_rebuild_entity_rows
 
     def counting(graph_document, state, retained_rows):
         rows = original(graph_document, state, retained_rows)
         calls.append((state, rows))
         return rows
 
-    writer._rebuild_entity_rows = counting
+    monkeypatch.setattr(writer_mod, "build_rebuild_entity_rows", counting)
     writer.write_graph_document(
         build_document(chunks=["a:c0"], entities=[("e2", "Bob", "New fact.")])
     )
