@@ -18,6 +18,17 @@
   label or `graph_name` filters are applied and trim to `top_k` after the
   filter, matching Memgraph behavior; result shape is unchanged.
 
+## [0.15.0](https://github.com/FadhelHaidar/recon-graphrag/compare/v0.14.9...v0.15.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* enforce 3-layer acyclic SDK architecture and reduce SDK footprint by 35% ([#140](https://github.com/FadhelHaidar/recon-graphrag/issues/140))
+
+### Code Refactoring
+
+* enforce 3-layer acyclic SDK architecture and reduce SDK footprint by 35% ([#140](https://github.com/FadhelHaidar/recon-graphrag/issues/140)) ([4738c58](https://github.com/FadhelHaidar/recon-graphrag/commit/4738c581d8e55f3edd58400ea065dcd00990a06a))
+
 ## [0.14.9](https://github.com/FadhelHaidar/recon-graphrag/compare/v0.14.8...v0.14.9) (2026-12-07)
 
 
