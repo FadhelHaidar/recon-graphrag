@@ -11,6 +11,7 @@ The SDK has three main functions:
 
 - Keep the SDK independent of a specific application domain.
 - Preserve the shared graph-store contract for both database backends.
+- Keep package imports acyclic inside the 3-layer architecture enforced by `tests/compatibility/test_architecture_layers.py`.
 
 ## Setup and tooling
 
@@ -30,13 +31,16 @@ Neither `pyproject.toml` nor `.github/workflows/ci.yml` defines a lint or type-c
 
 | Area | Implementation | Tests |
 | --- | --- | --- |
+| Shared models and contracts | `recon_graphrag/models/` | `tests/models/` |
+| Providers and shared utilities | `recon_graphrag/providers/`, `recon_graphrag/utils/` | `tests/utils/` |
 | Extraction and schema handling | `recon_graphrag/extraction/` | `tests/extraction/` |
-| Graph building and writing | `recon_graphrag/pipelines/` | `tests/pipelines/` |
-| Graph-store contracts and backends | `recon_graphrag/graphdb/` | `tests/graphdb/` |
+| Graph building and orchestration | `recon_graphrag/pipelines/` | `tests/pipelines/` |
+| Graph-store protocols, writer, and backends | `recon_graphrag/graphdb/` | `tests/graphdb/` |
+| Entity resolution services | `recon_graphrag/resolution/` | `tests/graphdb/` |
 | Community detection and reports | `recon_graphrag/communities/` | `tests/communities/` |
 | Local, global, and DRIFT retrieval | `recon_graphrag/retrieval/` | `tests/retrieval/` |
-| LLM and embedding providers | `recon_graphrag/llm/`, `recon_graphrag/embeddings/` | `tests/llm/`, `tests/embeddings/` |
-| Public API and compatibility | `recon_graphrag/__init__.py`, affected modules | `tests/compatibility/` |
+| LLM, embeddings, and observability | `recon_graphrag/llm/`, `recon_graphrag/embeddings/`, `recon_graphrag/observability/` | `tests/llm/`, `tests/embeddings/`, `tests/observability/` |
+| Public API, layers, and compatibility | `recon_graphrag/__init__.py`, affected modules | `tests/compatibility/` |
 | Cross-stage live workflows | Affected SDK modules | `tests/integration/` |
 
 ## Compatibility rules

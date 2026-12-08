@@ -9,6 +9,11 @@ from recon_graphrag.models.graph import (
     EvidenceLink,
     GraphDocument,
 )
+from recon_graphrag import (
+    CypherGraphWriter,
+    create_community_detector,
+    create_entity_resolver,
+)
 from tests.integration.support import cleanup_graph, single_count
 
 
@@ -80,7 +85,7 @@ def assert_graph_document_write(store, graph_name: str) -> None:
         ],
     )
 
-    store.write_graph_document(graph_document)
+    CypherGraphWriter(store).write_graph_document(graph_document)
     queries = [
         "MATCH (:Document {graph_name: $graph_name}) RETURN count(*) AS count",
         "MATCH (:Chunk {graph_name: $graph_name}) RETURN count(*) AS count",
@@ -104,7 +109,8 @@ async def assert_normalized_entity_resolution(store, graph_name: str) -> None:
             {"id": f"{graph_name}:openai-b", "name": "openai"},
         ],
     )
-    result = await store.resolve_entities_normalized(
+    result = await create_entity_resolver(store).resolve(
+        strategy="normalized",
         graph_name=graph_name,
     )
     assert result["skipped"] is False
@@ -146,7 +152,7 @@ async def assert_resolution_keeps_list_source_chunk_ids(
         },
     )
 
-    result = await store.resolve_entities_normalized(graph_name=graph_name)
+    result = await create_entity_resolver(store).resolve(strategy="normalized", graph_name=graph_name)
     assert result["skipped"] is False
     assert result["merged_groups"] == 1
 
@@ -179,7 +185,8 @@ async def assert_hybrid_alias_dry_run(store, graph_name: str) -> None:
             },
         ],
     )
-    result = await store.resolve_entities_hybrid(
+    result = await create_entity_resolver(store).resolve(
+        strategy="hybrid",
         graph_name=graph_name,
         dry_run=True,
         aliases={"Organization": {"IBM": ["International Business Machines"]}},
@@ -213,7 +220,8 @@ async def assert_hybrid_ai_review(
             },
         ],
     )
-    result = await store.resolve_entities_hybrid(
+    result = await create_entity_resolver(store).resolve(
+        strategy="hybrid",
         graph_name=graph_name,
         dry_run=True,
         merge_threshold=95.0,
@@ -285,13 +293,14 @@ def assert_weighted_community_detection(store, graph_name: str) -> None:
             ],
         },
     )
-    stats = store.detect_communities(
+    stats = create_community_detector(
+        store,
         graph_name=graph_name,
         relationship_types=["RELATED_TO"],
         relationship_weight_property="weight",
         max_levels=2,
         random_seed=42,
-    )
+    ).detect()
     assert stats
     assert single_count(
         store,
@@ -350,8 +359,8 @@ def _make_simple_graph_document(
 def assert_cross_document_rerun_idempotent(store, graph_name: str) -> None:
     """Rerunning the same document should not inflate entity counts."""
     doc = _make_simple_graph_document(graph_name, f"{graph_name}:doc-rerun")
-    store.write_graph_document(doc)
-    store.write_graph_document(doc)
+    CypherGraphWriter(store).write_graph_document(doc)
+    CypherGraphWriter(store).write_graph_document(doc)
 
     assert entity_count(store, graph_name) == 1
 
@@ -401,7 +410,7 @@ def _expected_uid(graph_name: str, node_id: str) -> str:
 def assert_uid_contract(store, graph_name: str) -> None:
     """F8: uid is written, backfilled, and enforced as unique by DB constraints."""
     doc = _make_simple_graph_document(graph_name, f"{graph_name}:doc-uid")
-    store.write_graph_document(doc)
+    CypherGraphWriter(store).write_graph_document(doc)
 
     uid_rows = store.execute_query(
         """

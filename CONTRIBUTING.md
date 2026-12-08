@@ -224,13 +224,14 @@ class BaseEntityResolver(ABC):
 
 | Class | Style | Reason |
 |---|---|---|
-| `GraphStore` | `Protocol` | Plugin interface, no shared code |
+| `GraphStore` | `Protocol` | Composed protocol over six backend capabilities, no shared code |
 | `GraphWriter` | `Protocol` | Narrow writer-only contract |
 | `BaseLLM` | `Protocol` | Plugin interface, no shared code |
 | `BaseEmbedder` | `Protocol` | Plugin interface, no shared code |
 | `TokenCounter` | `Protocol` | Utility contract, no shared code |
 | `CypherGraphWriter` | Concrete | Single Cypher writer shared by all Cypher backends; no subclassing |
-| `BaseEntityResolver` | `ABC` | Template method with shared resolution/fuzzy/LLM logic |
+| `BaseEntityResolver` | `ABC` | Template method with shared resolution, fuzzy, and LLM logic |
+| `BaseCommunityDetector` | `ABC` | Template method with shared Leiden publication logic |
 | `BaseRetriever` | `Protocol` | Single abstract method, no shared code |
 
 ### Rules

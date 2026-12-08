@@ -18,7 +18,11 @@ from recon_graphrag.graphdb.queries import (
     set_retrieval_limit_defaults,
 )
 from recon_graphrag.models.artifacts import CommunityReport, report_to_json, report_to_text
-from recon_graphrag.models.text import report_embedding_fingerprint
+from recon_graphrag.models.text import (
+    entity_embedding_fingerprint,
+    report_embedding_fingerprint,
+    text_fingerprint,
+)
 from recon_graphrag.models.types import IndexConfig
 
 logger = logging.getLogger(__name__)
@@ -34,10 +38,20 @@ def _search_retry_errors() -> tuple[type[BaseException], ...]:
 
     return (neo4j.exceptions.Neo4jError, neo4j.exceptions.DriverError)
 
-_VECTOR_FRESHNESS_CONDITION = (
-    "(row.content_fingerprint IS NULL OR n.embedding_input_fingerprint IS NULL "
-    "OR n.embedding_input_fingerprint = row.content_fingerprint)"
-)
+_VECTOR_FRESHNESS_CONDITION = """(row.content_fingerprint IS NULL
+                   OR n.embedding_input_fingerprint = row.content_fingerprint
+                   OR (n.embedding_input_fingerprint IS NULL
+                       AND row.legacy_input IS NOT NULL
+                       AND labels(n) = row.legacy_input.labels
+                       AND (n.type = row.legacy_input.type
+                            OR (n.type IS NULL AND row.legacy_input.type IS NULL))
+                       AND (n.name = row.legacy_input.name
+                            OR (n.name IS NULL AND row.legacy_input.name IS NULL))
+                       AND (n.description = row.legacy_input.description
+                            OR (n.description IS NULL AND row.legacy_input.description IS NULL)))
+                   OR (n.embedding_input_fingerprint IS NULL
+                       AND row.legacy_chunk_text IS NOT NULL
+                       AND n.text = row.legacy_chunk_text))"""
 
 _COMMUNITY_SNAPSHOT_MATCH_CLAUSES = """coalesce(
                  (pair.generation IS NULL AND c.generation IS NULL)
@@ -152,6 +166,9 @@ class BaseGraphStore:
     def _retrieval_queries_module(self) -> Any:
         raise NotImplementedError
 
+    def _lookup_legacy_snapshot(self, snapshots: dict[Any, dict], row_id: Any) -> dict | None:
+        return snapshots.get(row_id)
+
     def _execute_vector_upsert(
         self, rows: list[dict], embedding_property: str, model_fingerprint: str | None,
     ) -> None:
@@ -186,16 +203,64 @@ class BaseGraphStore:
         *, content_fingerprints: list[str] | None = None, model_fingerprint: str | None = None,
     ) -> None:
         """Batch upsert vector embeddings onto nodes matched by store node ID."""
+        self._upsert_vectors_internal(
+            node_ids,
+            embedding_property,
+            vectors,
+            content_fingerprints=content_fingerprints,
+            model_fingerprint=model_fingerprint,
+            check_legacy=True,
+        )
+
+    def _upsert_vectors_internal(
+        self, node_ids: list[str], embedding_property: str, vectors: list[list[float]],
+        *, content_fingerprints: list[str] | None = None, model_fingerprint: str | None = None,
+        check_legacy: bool = True,
+    ) -> None:
+        """Upsert vectors, optionally skipping the legacy NULL-fingerprint snapshot read."""
         if len(node_ids) != len(vectors):
             raise ValueError("node_ids and vectors must have the same length")
         if content_fingerprints is not None and len(content_fingerprints) != len(node_ids):
             raise ValueError("node_ids and content_fingerprints must have the same length")
         if not node_ids:
             return
-        rows = [
+        rows: list[dict[str, Any]] = [
             {"id": nid, "vector": vec, "content_fingerprint": fp}
             for nid, vec, fp in zip(node_ids, vectors, content_fingerprints or [None] * len(node_ids), strict=True)
         ]
+        # Certify NULL expected-input snapshots before write; SQL/Cypher predicate re-checks in-transaction.
+        if check_legacy and content_fingerprints is not None:
+            legacy_inputs = self.execute_query(
+                f"""
+                MATCH (n)
+                WHERE {self._node_id_in("n", "$node_ids")}
+                  AND n.embedding_input_fingerprint IS NULL
+                RETURN {self._node_id_fn}(n) AS id, labels(n) AS labels,
+                       n.name AS name, n.description AS description,
+                       n.text AS text, n.type AS type
+                """,
+                {"node_ids": node_ids},
+            )
+            snapshots = {node["id"]: node for node in legacy_inputs}
+            for row in rows:
+                snapshot = self._lookup_legacy_snapshot(snapshots, row["id"])
+                if snapshot is None:
+                    continue
+                if "Chunk" in snapshot["labels"]:
+                    legacy_text = snapshot.get("text")
+                    if legacy_text is not None and text_fingerprint(legacy_text) == row["content_fingerprint"]:
+                        row["legacy_chunk_text"] = legacy_text
+                    continue
+                if (
+                    entity_embedding_fingerprint(
+                        labels=snapshot["labels"],
+                        name=snapshot["name"],
+                        description=snapshot["description"],
+                        entity_type=snapshot.get("type"),
+                    )
+                    == row["content_fingerprint"]
+                ):
+                    row["legacy_input"] = snapshot
         self._execute_vector_upsert(rows, embedding_property, model_fingerprint)
 
     @staticmethod
@@ -482,7 +547,8 @@ class BaseGraphStore:
             RETURN {self._node_id_fn}(e) AS id, labels(e) AS labels, e.type AS type, e.name AS name,
                    CASE WHEN e.description IS NOT NULL THEN e.description ELSE '' END AS description,
                    e.embedding_content_fingerprint AS embedding_content_fingerprint,
-                   e.embedding_model_fingerprint AS embedding_model_fingerprint
+                   e.embedding_model_fingerprint AS embedding_model_fingerprint,
+                   e.embedding_input_fingerprint IS NOT NULL AS has_input_fingerprint
             LIMIT $limit
             """,
             {"graph_name": graph_name, "limit": limit, "model_fingerprint": model_fingerprint, "exclude_ids": exclude_ids or []},
@@ -502,7 +568,8 @@ class BaseGraphStore:
                    OR c.embedding_content_fingerprint IS NULL
                    OR (c.embedding_input_fingerprint IS NOT NULL
                        AND c.embedding_content_fingerprint <> c.embedding_input_fingerprint))
-            RETURN {self._node_id_fn}(c) AS id, c.id AS chunk_id, c.text AS text
+            RETURN {self._node_id_fn}(c) AS id, c.id AS chunk_id, c.text AS text,
+                   c.embedding_input_fingerprint IS NOT NULL AS has_input_fingerprint
             LIMIT $limit
             """,
             {"graph_name": graph_name, "limit": limit, "model_fingerprint": model_fingerprint, "exclude_ids": exclude_ids or []},

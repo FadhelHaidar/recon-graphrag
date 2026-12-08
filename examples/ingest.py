@@ -13,8 +13,12 @@ import logging
 import os
 from pathlib import Path
 
-from recon_graphrag.embeddings import EntityEmbedder
-from recon_graphrag.extraction.artifacts import load_graph_document_json
+from recon_graphrag import (
+    CypherGraphWriter,
+    EntityEmbedder,
+    create_entity_resolver,
+    load_graph_document_json,
+)
 
 from common import BACKEND_CHOICES, DEFAULT_ARTIFACT_PATH, ensure_indexes, get_backend_targets
 from config import EMBEDDING_DIM, get_embedder, get_llm
@@ -72,20 +76,22 @@ async def ingest_artifact(
 
         ensure_indexes(index_manager_cls, store, EMBEDDING_DIM)
 
-        write_stats = store.write_graph_document(graph_document)
+        graph_name = graph_document.document.graph_name
+        write_stats = CypherGraphWriter(store).write_graph_document(graph_document)
         print(f"Write complete: {write_stats}")
 
-        store.backfill_descriptions()
+        store.backfill_descriptions(graph_name)
 
         print("Resolving duplicate entities ...")
-        resolution = await store.resolve_entities_normalized(
-            graph_name=graph_document.document.graph_name,
+        resolution = await create_entity_resolver(store).resolve(
+            strategy="normalized",
+            graph_name=graph_name,
         )
         print(f"Entity resolution result: {resolution}")
 
-        await EntityEmbedder(store, embedder).embed_entities()
+        await EntityEmbedder(store, embedder, graph_name=graph_name).embed_entities()
 
-        validation = store.validate_graph_build()
+        validation = store.validate_graph_build(graph_name)
         print(f"Validation: {validation}")
 
         results[name] = {

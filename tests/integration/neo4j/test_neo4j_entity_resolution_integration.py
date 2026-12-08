@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from neo4j.exceptions import Neo4jError
 
+from recon_graphrag import create_entity_resolver
 from recon_graphrag.graphdb.store_base import TransactionExecutor
 from tests.integration.database_scenarios import (
     assert_hybrid_ai_review,
@@ -99,7 +100,9 @@ async def test_neo4j_merge_group_is_atomic(
     assert len(before) == 2
 
     if failed_write is None:
-        result = await neo4j_store.resolve_entities_normalized(graph_name=GRAPH_NAME)
+        result = await create_entity_resolver(neo4j_store).resolve(
+            strategy="normalized", graph_name=GRAPH_NAME
+        )
         assert result["merged_groups"] == 1
         assert result["merged_nodes"] == 2
         (merged,) = neo4j_store.execute_query(snapshot_query, params)
@@ -131,7 +134,9 @@ async def test_neo4j_merge_group_is_atomic(
     )
 
     with pytest.raises(Neo4jError, match="/ by zero"):
-        await neo4j_store.resolve_entities_normalized(graph_name=GRAPH_NAME)
+        await create_entity_resolver(neo4j_store).resolve(
+            strategy="normalized", graph_name=GRAPH_NAME
+        )
     assert neo4j_store.execute_query(snapshot_query, params) == before
 
 

@@ -196,7 +196,7 @@ def rewrite_report(store, graph_name: str, title: str, summary: str) -> None:
 def store_newer_vector(store, graph_name: str, dimension: int) -> None:
     """Write a newer certified vector for the selected snapshot."""
     fingerprint = report_embedding_fingerprint(REPORT_TITLE, REPORT_TEXT)
-    written = store._upsert_community_report_vectors_guarded(
+    written = store.upsert_community_report_vectors(
         graph_name,
         [
             {
@@ -238,6 +238,21 @@ async def test_legacy_vector_is_refreshed_once(report_store):
     assert embedder.calls == [f"{REPORT_TITLE} - {REPORT_TEXT}"]
 
 
+def _certified_pair(row: dict, vector: list[float]) -> dict:
+    revision = row.get("embedding_revision")
+    return {
+        "id": row["id"],
+        "level": row["level"],
+        "title": row["title"],
+        "report_text": row["report_text"],
+        "generation": row.get("generation"),
+        "embedding_revision": revision,
+        "content_fingerprint": report_embedding_fingerprint(row["title"], row["report_text"]),
+        "vector": vector,
+        "new_embedding_revision": (0 if revision is None else int(revision)) + 1,
+    }
+
+
 def test_public_select_upsert_loop_ends_after_each_page(report_store):
     store, graph, dimension = report_store
     vector = fake_vector(dimension)
@@ -258,14 +273,21 @@ def test_public_select_upsert_loop_ends_after_each_page(report_store):
 
     first_page = store.get_unembedded_community_reports(graph, limit=1)
     assert [row["id"] for row in first_page] == ["community:1"]
-    store.upsert_community_report_vectors(["community:1"], [vector], graph, [0])
+    assert store.upsert_community_report_vectors(graph, [_certified_pair(first_page[0], vector)]) == 1
 
     second_page = store.get_unembedded_community_reports(graph, limit=1)
     assert [row["id"] for row in second_page] == ["community:2"]
-    store.upsert_community_report_vectors(["community:2"], [vector], graph, [0])
+    assert store.upsert_community_report_vectors(graph, [_certified_pair(second_page[0], vector)]) == 1
 
-    # The legacy selector excludes a failure marker, so the loop ends here.
-    assert store.get_unembedded_community_reports(graph, limit=1) == []
+    # Previously failed report remains selectable for retry until skipped with exclude_keys in one pass.
+    third_page = store.get_unembedded_community_reports(graph, limit=1)
+    assert [row["id"] for row in third_page] == ["community:3"]
+    assert (
+        store.get_unembedded_community_reports(
+            graph, limit=1, exclude_keys=[{"id": "community:3", "level": 0}]
+        )
+        == []
+    )
     failed = read_report(store, graph, report_id="community:3")
     assert failed["vector"] is None
     assert failed["error"] == "previous provider failure"
@@ -286,13 +308,13 @@ async def test_text_rewrite_during_embedding_rejects_the_old_vector(report_store
     embedder = FreshnessEmbedder(dimension, hook=rewrite)
     worker = CommunityReportEmbedder(store, embedder, graph_name=graph)
 
-    assert await worker._embed_reports_for_generation(graph, "generation-a") == 0
+    assert await worker.embed_reports(expected_generation="generation-a") == 0
     row = read_report(store, graph)
     assert "new body" in row["report_text"]
     assert row["vector"] is None
     assert row["content_fingerprint"] is None
 
-    assert await worker._embed_reports_for_generation(graph, "generation-a") == 1
+    assert await worker.embed_reports(expected_generation="generation-a") == 1
     row = read_report(store, graph)
     assert row["vector"] == vector()
     assert row["content_fingerprint"] == row["input_fingerprint"]
@@ -320,12 +342,12 @@ async def test_replacement_during_embedding_rejects_the_old_generation(report_st
         graph_name=graph,
     )
 
-    assert await worker._embed_reports_for_generation(graph, "generation-a") == 0
+    assert await worker.embed_reports(expected_generation="generation-a") == 0
     row = read_report(store, graph)
     assert row["generation"] == "generation-b"
     assert row["vector"] is None
 
-    assert await worker._embed_reports_for_generation(graph, "generation-b") == 1
+    assert await worker.embed_reports(expected_generation="generation-b") == 1
     assert read_report(store, graph)["vector"] == vector()
 
 
@@ -381,13 +403,13 @@ async def test_stale_failure_mark_does_not_hide_rewritten_report(report_store):
     embedder = FreshnessEmbedder(dimension, hook=rewrite_then_fail)
     worker = CommunityReportEmbedder(store, embedder, graph_name=graph)
 
-    assert await worker._embed_reports_for_generation(graph, "generation-a") == 0
+    assert await worker.embed_reports(expected_generation="generation-a") == 0
     row = read_report(store, graph)
     assert "new body" in row["report_text"]
     assert row["error"] is None
 
     embedder.hook = None
-    assert await worker._embed_reports_for_generation(graph, "generation-a") == 1
+    assert await worker.embed_reports(expected_generation="generation-a") == 1
     assert read_report(store, graph)["vector"] == vector()
 
 
@@ -449,7 +471,7 @@ async def test_older_success_cannot_replace_a_newer_vector(report_store):
     )
     worker = CommunityReportEmbedder(store, embedder, graph_name=graph)
 
-    assert await worker._embed_reports_for_generation(graph, "generation-a") == 0
+    assert await worker.embed_reports(expected_generation="generation-a") == 0
     row = read_report(store, graph)
     assert row["vector"] == pytest.approx(fake_vector(dimension, 0.9))
     assert row["model_fingerprint"] == "newer-model"
@@ -469,7 +491,7 @@ async def test_older_failure_cannot_replace_a_newer_vector(report_store):
     embedder = FreshnessEmbedder(dimension, hook=write_newer_then_fail)
     worker = CommunityReportEmbedder(store, embedder, graph_name=graph)
 
-    assert await worker._embed_reports_for_generation(graph, "generation-a") == 0
+    assert await worker.embed_reports(expected_generation="generation-a") == 0
     row = read_report(store, graph)
     assert row["vector"] == pytest.approx(fake_vector(dimension, 0.9))
     assert row["error"] is None
@@ -498,7 +520,7 @@ async def test_replacement_during_embedding_rejects_the_old_generation_failure(
     )
     worker = CommunityReportEmbedder(store, embedder, graph_name=graph)
 
-    assert await worker._embed_reports_for_generation(graph, "generation-a") == 0
+    assert await worker.embed_reports(expected_generation="generation-a") == 0
     row = read_report(store, graph)
     assert row["generation"] == "generation-b"
     assert row["vector"] is None

@@ -6,6 +6,7 @@ import pytest
 
 from recon_graphrag.graphdb.memgraph.store import MemgraphGraphStore
 from recon_graphrag.graphdb.neo4j.store import Neo4jGraphStore
+from recon_graphrag.models.text import entity_embedding_fingerprint
 
 
 @pytest.fixture(params=[Neo4jGraphStore, MemgraphGraphStore], ids=["neo4j", "memgraph"])
@@ -46,8 +47,11 @@ def test_memgraph_upsert_vectors_coerces_integer_node_ids(store):
     if not isinstance(store, MemgraphGraphStore):
         pytest.skip("Memgraph-specific id coercion")
     store.upsert_vectors(["1"], "embedding", [[0.1]], content_fingerprints=["fp-1"], model_fingerprint="model")
-    store.execute_query.assert_called_once()
-    query, params = store.execute_query.call_args.args
+    assert store.execute_query.call_count == 2
+    snapshot_query, snapshot_params = store.execute_query.call_args_list[0].args
+    assert "id(n) IN [nid IN $node_ids | toInteger(nid)]" in snapshot_query
+    assert snapshot_params == {"node_ids": ["1"]}
+    query, params = store.execute_query.call_args_list[-1].args
     assert "WHERE id(n) = toInteger(row.id)" in query
     assert params["rows"] == [{"id": "1", "vector": [0.1], "content_fingerprint": "fp-1"}]
 
@@ -65,3 +69,32 @@ def test_vector_lengths_validated_before_queries(store, vectors, fingerprints, m
 def test_empty_vector_batch_does_not_query(store):
     store.upsert_vectors([], "embedding", [], content_fingerprints=[])
     store.execute_query.assert_not_called()
+
+
+def test_legacy_null_fingerprint_snapshot_must_match_content(store):
+    node_id = 1 if isinstance(store, MemgraphGraphStore) else "4:a"
+    snapshot = {
+        "id": node_id,
+        "labels": ["__Entity__", "Person"],
+        "name": "Alice",
+        "description": "A",
+        "text": None,
+        "type": None,
+    }
+    expected_fp = entity_embedding_fingerprint(
+        labels=["__Entity__", "Person"], name="Alice", description="A"
+    )
+    stale_fp = entity_embedding_fingerprint(
+        labels=["__Entity__", "Person"], name="Alice", description="B"
+    )
+
+    store.execute_query = MagicMock(side_effect=[[snapshot], []])
+    store.upsert_vectors([str(node_id)], "embedding", [[0.1]], content_fingerprints=[expected_fp])
+    write_query, write_params = store.execute_query.call_args_list[1].args
+    assert write_params["rows"][0]["legacy_input"] == snapshot
+    assert "AND row.legacy_input IS NOT NULL" in write_query
+
+    store.execute_query = MagicMock(side_effect=[[snapshot], []])
+    store.upsert_vectors([str(node_id)], "embedding", [[0.1]], content_fingerprints=[stale_fp])
+    _, stale_params = store.execute_query.call_args_list[1].args
+    assert "legacy_input" not in stale_params["rows"][0]

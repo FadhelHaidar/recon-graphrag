@@ -193,8 +193,10 @@ async def test_real_llm_extracts_entities_structurally():
     llm = get_llm(provider)
 
     try:
+        store = FakeGraphStore()
         pipeline = GraphBuilderPipeline(
-            graph_store=FakeGraphStore(),
+            graph_store=store,
+            graph_writer=store,
             llm=llm,
             embedder=MagicMock(),
             perform_entity_resolution=False,

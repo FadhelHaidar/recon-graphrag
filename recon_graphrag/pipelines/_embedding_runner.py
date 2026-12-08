@@ -49,6 +49,7 @@ async def run_node_embedding_loop(
         ids: list[str] = []
         embeddings: list[list[float]] = []
         fingerprints: list[str] = []
+        succeeded_rows: list[dict] = []
         for row, text, result in zip(rows, texts, results, strict=True):
             if isinstance(result, Exception):
                 log_failure(row, result)
@@ -57,12 +58,30 @@ async def run_node_embedding_loop(
                 embeddings.append(transform_vector(result) if transform_vector else result)
                 # Fingerprint the exact embedded text; the node row can change while awaiting the provider.
                 fingerprints.append(text_fingerprint(text))
+                succeeded_rows.append(row)
 
         if ids:
-            await asyncio.to_thread(
-                graph_store.upsert_vectors, ids, "embedding", embeddings,
-                content_fingerprints=fingerprints, model_fingerprint=model_fingerprint,
-            )
+            upsert_internal = getattr(graph_store, "_upsert_vectors_internal", None)
+            all_have_input_fp = all(bool(row.get("has_input_fingerprint")) for row in succeeded_rows)
+            if callable(upsert_internal):
+                await asyncio.to_thread(
+                    upsert_internal,
+                    ids,
+                    "embedding",
+                    embeddings,
+                    content_fingerprints=fingerprints,
+                    model_fingerprint=model_fingerprint,
+                    check_legacy=not all_have_input_fp,
+                )
+            else:
+                await asyncio.to_thread(
+                    graph_store.upsert_vectors,
+                    ids,
+                    "embedding",
+                    embeddings,
+                    content_fingerprints=fingerprints,
+                    model_fingerprint=model_fingerprint,
+                )
             total += len(ids)
 
     if summary_mode == "attempted":

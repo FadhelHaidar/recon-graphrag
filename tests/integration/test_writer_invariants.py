@@ -27,6 +27,7 @@ from recon_graphrag.extraction.types import (
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.graphdb.neo4j.store import Neo4jGraphStore
 from recon_graphrag.pipelines.graphrag_pipeline import GraphBuilderPipeline
+from recon_graphrag import create_entity_resolver
 from recon_graphrag.graphdb.writer import CypherGraphWriter
 from tests.integration.factories import get_memgraph_store, get_neo4j_store
 from tests.integration.support import cleanup_graph, require_integration_env
@@ -90,7 +91,7 @@ def test_resolve_then_replace_preserves_ownership_strength_and_uid(case, reverse
         document.relationships[0].strength = strength
         writer.write_graph_document(document)
 
-    result = asyncio.run(store.resolve_entities_normalized(graph_name=graph))
+    result = asyncio.run(create_entity_resolver(store).resolve(strategy="normalized", graph_name=graph))
     assert result["merged_groups"] == 1 and not result["skipped"]
     person = next(row["props"] for row in read_entities(store, graph)
                   if row["props"]["id"] != "target")
@@ -174,7 +175,7 @@ def test_resolved_entities_can_be_embedded_without_description_summarization(cas
             chunks=[doc + ":c0"], document_id=doc, graph_name=graph,
             entities=[(entity_id, "Alice", description)],
         ))
-    asyncio.run(store.resolve_entities_normalized(graph_name=graph))
+    asyncio.run(create_entity_resolver(store).resolve(strategy="normalized", graph_name=graph))
     provider = MagicMock(spec=BaseEmbedder)
     provider.model = "local-regression"
     provider.async_embed_query = AsyncMock(return_value=[0.2] * 1536)
@@ -351,9 +352,13 @@ def test_chunk_local_ids_do_not_bypass_conflict_aware_resolution(case):
     )
     assert len(document.entities) == 4
     CypherGraphWriter(store).write_graph_document(document)
-    result = asyncio.run(store.resolve_entities_normalized(
-        graph_name=graph, conflict_properties=["birth_date"],
-    ))
+    result = asyncio.run(
+        create_entity_resolver(store).resolve(
+            strategy="normalized",
+            graph_name=graph,
+            conflict_properties=["birth_date"],
+        )
+    )
     assert result["merged_groups"] == 0
     assert len(read_entities(store, graph)) == 4
     assert sorted(row["props"]["name"] for row in read_entities(store, graph)) == [
@@ -377,7 +382,7 @@ async def test_merge_retargets_claim_objects_outside_merge_group_and_not_other_g
             {"g": graph, "scope": scope},
         )
 
-    result = await store.resolve_entities_normalized(graph_name=graph)
+    result = await create_entity_resolver(store).resolve(strategy="normalized", graph_name=graph)
     assert not result["skipped"] and result["merged_groups"] == 1
     entities = read_entities(store, graph)
     assert len(entities) == 2

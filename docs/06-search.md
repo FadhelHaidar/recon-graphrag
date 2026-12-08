@@ -26,7 +26,6 @@ from recon_graphrag import (
 local_search = LocalSearchRetriever(
     store, llm, embedder,
     graph_name="entity-graph",        # graph scope (default: "entity-graph")
-    use_mixed_context=True,           # enable mixed-context (default: True)
     top_k_relationships=10,           # max relationships per entity (default: 10)
     top_k_sources=3,                  # max source chunks per entity (default: 3)
 )
@@ -74,13 +73,12 @@ result = await local_search.search(
 | `ranker` | Hybrid ranker: `"naive"` or `"linear"`. |
 | `alpha` | Required for the `"linear"` ranker. |
 | `query_params` | Optional dict forwarded to the underlying hybrid entity retriever. |
-| `community_level` | Community level for mixed-context reports. Only used when `use_mixed_context=True`. |
-| `token_budget` | Total token budget for mixed context. Only used when `use_mixed_context=True`. Defaults to `12000`. |
+| `community_level` | Community level for mixed-context reports. Defaults to `"coarsest"`. |
+| `token_budget` | Total token budget for mixed context. Defaults to `12000`. |
 
-With `use_mixed_context=True`, `LocalSearchRetriever` uses `MixedContextBuilder`.
-It collects seed entities, relationships, text units (chunks), community reports, and claims.
-It ranks these candidates and packs them into one context string within the token budget. This provides richer context
-than the default entity-subgraph-only mode.
+`LocalSearchRetriever` uses `MixedContextBuilder` to collect seed entities, relationships,
+text units (chunks), community reports, and claims. It ranks these candidates and
+packs them into one context string within the token budget.
 
 Within the community-report share of that budget, reports rank by how many of
 the retrieved seed entities belong to the community, then by stored report
@@ -283,58 +281,50 @@ Response caching and invalidation belong in the application, not the SDK.
 A provider error or an unparsable rating keeps the report with rating `1` and
 increments `rating_errors`, so a failure is never read as a deliberate `0`.
 
-### Scored point context (`map_strategy="scored_points"`)
+### Context-only mode (`synthesize_response=False`)
 
-By default global search joins whole map answers and runs a reduce call. Pass `map_strategy="scored_points"` to return ranked evidence points for an agent instead.
-Each map call emits a strict list of `{description, score, report_ids}` points.
-The retriever packs the best points into a bounded context string without a reduce call.
+By default global search collects scored map points and runs a reduce call.
+Each map batch emits `{description, score, report_ids}` points.
+Models with `supports_structured_output=False` omit `response_format` rather than raising an error.
+Pass `synthesize_response=False` to skip the reduce call and return bounded point context:
 
 ```python
 retriever = GlobalSearchRetriever(
     graph_store=store,
-    llm=llm,  # must support structured output
-    map_strategy="scored_points",
+    llm=llm,
 )
 result = await retriever.search(
     "What are the main themes in this dataset?",
     community_level="coarsest",
-    synthesize_response=False,  # required in point mode
+    synthesize_response=False,  # skip reduce and return packed context
 )
 ```
 
-Point mode is context-only. `synthesize_response=True` and an LLM adapter whose
-`supports_structured_output` is `False` are both rejected before any graph read
-or LLM call. Adapters without that attribute are allowed through.
+In context-only mode, `pack_point_context` packs scored points into `context` within
+`reduce_budget_tokens` and sets `answer=""`:
 
-* Points are sorted by score DESC, then batch ID, then position in the batch.
-  Cached map responses use an integer `score`; points scoring `0` or less are
-dropped, and a batch whose points are all dropped contributes no evidence.
-* The context is one JSON envelope (`query`, `mode`, `answer`, `context`,
-  `citations`) charged against `reduce_budget_tokens`, so a fixed budget holds
-  across models. Points that do not fit are skipped whole (never sliced). If
-  even the bare envelope plus the omission notice cannot fit, the search raises
-  `ValueError`. When only the query field alone overflows, the envelope drops
-  `query` and keeps the points.
-* Skipped points add a fixed notice to the context, so a truncated context is
-  visible to the caller.
-* `report_ids` returned by a map batch are validated against that batch, and
-  out-of-batch IDs are discarded. Citations and graph evidence resolve only
-  from the community reports behind points that fit the context budget.
-  Dropped points contribute no citations or graph evidence. A retained point
-  without a valid report ID contributes no report evidence. Global Search does
-  not fall back to every report in the batch.
+* Points sort by score DESC, then batch ID, then position in the batch.
+  Points scoring `0` or less are dropped.
+* The context fits inside one JSON envelope (`query`, `mode`, `answer`, `context`,
+  `citations`) charged against `reduce_budget_tokens`. Whole points that overflow are
+  skipped. If even the bare envelope and omission notice overflow, the search raises
+  `ValueError`. When only `query` overflows, the envelope drops `query` and keeps points.
+* Skipped points add a fixed omission notice to `context`.
+* `report_ids` from a map batch are checked against that batch, and out-of-batch IDs
+  are discarded. Citations and graph evidence resolve only from reports behind retained
+  points. Dropped points contribute no citations or graph evidence.
 
-Metadata adds `map_strategy`, `context_budget_tokens`, `context_tokens`,
-`context_parts_available`, `context_parts_kept`, `context_parts_dropped`,
-`context_warnings`, and `context_failed`. A failed map batch in point mode is
-recorded in `map_failures` with a fixed reason (`invalid_schema`, `truncated`,
-`refused`, `provider_error`) and logged once at WARNING with no provider text.
-If every batch fails, `context_failed` is `True` and the result carries empty
-`answer` and `context` rather than a synthesized guess.
+Metadata adds `context_budget_tokens`, `context_tokens`, `context_parts_available`,
+`context_parts_kept`, `context_parts_dropped`, `context_warnings`, and `context_failed`.
+When synthesis is skipped, metadata also sets `synthesize_response=False` and
+`response_synthesis_skipped=True`. Failed map batches record a fixed reason
+(`invalid_schema`, `truncated`, `refused`, `provider_error`) in a single WARNING log
+without provider text. If every batch fails, `context_failed` is `True` and `result`
+carries empty `answer` and `context`.
 
-Global citations resolve explicit map-phase references to entities,
-relationships, or claims, plus validated references from the used community
-reports' structured `report_json` or rendered `[refs: ...]` text.
+Global citations resolve explicit map-phase references to entities, relationships, or
+claims, plus validated references from the used community reports' structured
+`report_json` or rendered `[refs: ...]` text.
 
 ---
 
@@ -446,8 +436,7 @@ questions.
 | `reduce_budget_tokens` | `12000` | Token budget for packing scored action answers into the final reduction prompt. |
 | `use_hyde` | `True` | Enable HyDE (Hypothetical Document Embedding) for primer. Generates a hypothetical answer from a random report template, re-embeds, and re-searches for better report retrieval. |
 | `primer_folds` | `1` | Number of folds to split primer reports into for parallel LLM decomposition. When > 1, reports are split into N folds, processed in parallel, and follow-ups are merged. |
-| `action_use_mixed_context` | `True` | When `True`, each DRIFT action builds mixed context (entities + community reports + claims) instead of entity-only context. |
-| `action_mixed_context_tokens` | `12000` | Token budget for mixed context in each DRIFT action. Only used when `action_use_mixed_context=True`. |
+| `action_mixed_context_tokens` | `12000` | Token budget for mixed context in each DRIFT action. |
 
 #### Migrating from `max_depth` / `max_followups` / `min_expand_score`
 
@@ -620,8 +609,7 @@ member), or `edge_endpoint` (node only present because an edge points at it).
 What gets included, per mode:
 
 - **Local** — the entities and relationships that survived mixed-context token
-  packing, or for `use_mixed_context=False` the entity plus the
-  `top_k_relationships` slice the context renders. Community reports included in
+  packing. Community reports included in
   the context are expanded into their member entities and edges.
 - **DRIFT** — each action keeps its own evidence on `DriftAction.graph`; the
   result merges only actions packed into the final reduction
@@ -1169,9 +1157,9 @@ Common keys across modes:
 | `source_citations_resolved` | global | Number of citations returned |
 | `source_resolution_errors` | global | Non-fatal error messages from report reading/reference extraction/citation resolution |
 | `elapsed_ms` | all | Total wall-clock time |
-| `mixed_context` | local | `True` when `use_mixed_context` was enabled for this search |
-| `used_tokens` | local | Tokens used by `MixedContextBuilder` (only when `use_mixed_context=True`) |
-| `max_tokens` | local | Token budget for mixed context (only when `use_mixed_context=True`) |
+| `mixed_context` | local | Always `True` for `MixedContextBuilder` |
+| `used_tokens` | local | Tokens used by `MixedContextBuilder` |
+| `max_tokens` | local | Token budget for mixed context |
 | `token_usage` | all | LLM token usage for this search, by stage (see below) |
 
 Token usage is tracked **by default**: every search surfaces a `token_usage`
@@ -1427,7 +1415,7 @@ The table below summarizes the hard and soft limits.
 | Cypher traversal depth | **1 hop** | The retrieval query traverses one hop out from each seed entity: outgoing and incoming relationships to non-Chunk, non-Document, non-Community neighbors. |
 | `top_k_relationships` | `10` | Relationships kept **per direction per seed entity**: up to 10 outgoing and 10 incoming. Applied in Cypher (`LIMIT $rel_limit` after ranking), bounding relationship data returned to Python, not relationships inspected by the database. |
 | `top_k_sources` | `3` | `FROM_CHUNK` source chunks kept per seed entity. Applied in Cypher (`LIMIT $source_limit`). Ordered by similarity to the query when chunk vectors exist, otherwise by chunk id. Fewer sources means fewer candidate citations. |
-| `token_budget` (mixed context) | `12000` | When `use_mixed_context=True`, total tokens packed into the LLM context. Split: 50% text units, 10% community reports, 40% graph facts. |
+| `token_budget` (mixed context) | `12000` | Total tokens packed into the LLM context. Split: 50% text units, 10% community reports, 40% graph facts. |
 
 **Example:** With `top_k=10`, local search retrieves 10 entities, then for each
 entity fetches up to `top_k_relationships=10` relationships in each direction and up to
@@ -1541,19 +1529,7 @@ is bounded by 3 × 3 = 9 action answer calls:
 
 The retrievers format graph records into readable text before prompting the LLM.
 
-Local context (`use_mixed_context=False`):
-
-```text
-Finding: Nolan (Person)
-Connections:
-  Person: Nolan -[DIRECTED]-> Movie: Inception
-  Person: Nolan -[DIRECTED]-> Movie: Interstellar
-Evidence:
-  Christopher Nolan directed Inception...
-  Nolan's next film was Interstellar...
-```
-
-Local context (default mixed-context mode, `use_mixed_context=True`):
+Local context:
 
 ```text
 === Graph Facts ===
@@ -1714,14 +1690,14 @@ below shows alignment status for each feature.
 | --- | --- | --- | --- |
 | Local entity subgraph traversal | Aligned | — | Same 1-hop neighbor + source chunk retrieval. |
 | Hybrid vector + keyword entity search | Aligned | — | Same normalization and ranking logic. |
-| Mixed context (entities + reports + claims) | Aligned | `use_mixed_context=True` | Microsoft always includes community reports; recon defaults to `True`. |
+| Mixed context (entities + reports + claims) | Aligned | Always on | Microsoft always includes community reports; recon always builds mixed context. |
 | Relationship cap per entity | Aligned | `top_k_relationships=10` | Caps displayed relationships per entity in context. |
 | Global map-reduce over community reports | Aligned | — | Same shuffle, batch, map, filter, reduce pipeline. |
 | General knowledge fallback | Opt-in | `allow_general_knowledge=False` | When all map scores are 0, optionally appends general knowledge instruction to reduce prompt. Off by default to avoid hallucination. |
 | DRIFT primer with community reports | Aligned | — | Same vector search over community report embeddings. |
 | HyDE primer query expansion | Aligned | `use_hyde=True` | Generates hypothetical answer from random report template, re-embeds for better retrieval. |
 | Primer folds (parallel decomposition) | Opt-in | `primer_folds=1` | Splits reports into N folds for parallel primer LLM calls. Default 1 preserves single-call behavior. |
-| DRIFT action mixed context | Aligned | `action_use_mixed_context=True` | Each action builds full mixed context, not just entity-only context. |
+| DRIFT action mixed context | Aligned | Always on | Each action builds full mixed context, not just entity-only context. |
 | DRIFT iterative traversal | Aligned | `max_rounds=3`, `actions_per_round=3` | Shared pending pool, seeded shuffle per round, bounded rounds and selected questions. |
 | Community level resolution | Aligned | — | Same `"coarsest"` / `"finest"` / numeric level selection. |
 | Citation resolution from report references | Aligned | — | Same `report_json` → `findings[*].references` → chunk citation pipeline. |

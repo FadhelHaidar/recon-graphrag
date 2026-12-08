@@ -79,8 +79,10 @@ def publish_controlled_layout(store):
             }
             for entity_id, community_id in assignments.items()
         ]
-        membership_rows, parent_edges = detector._build_hierarchy_rows(
-            leiden_results
+        paths = detector._paths_from_leiden(leiden_results)
+        _, membership_rows, parent_edges = detector._build_hierarchy_rows(
+            paths,
+            entity_id_key="entity_element_id",
         )
         token = new_community_generation_token()
 

@@ -7,6 +7,8 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from typing import Any
 
+from recon_graphrag import create_community_detector
+
 PUBLICATION_RELATIONSHIP = "PUBLICATION_REL"
 
 # Two controlled layouts assign the same four seeded entities differently. A
@@ -187,11 +189,12 @@ def assert_publication_rollback(
 ) -> None:
     """Inject a failure after deletion and assert the prior hierarchy survives."""
     seed_publication_graph(store, graph_name)
-    store.detect_communities(
+    create_community_detector(
+        store,
         graph_name=graph_name,
         relationship_types=[PUBLICATION_RELATIONSHIP],
         random_seed=42,
-    )
+    ).detect()
     before = publication_snapshot(store, graph_name)
     detector = detector_class(
         store,
@@ -271,11 +274,12 @@ def assert_replacement_concurrent_publication(
     store: Any, detector_class: Any, graph_name: str
 ) -> None:
     seed_publication_graph(store, graph_name)
-    store.detect_communities(
+    create_community_detector(
+        store,
         graph_name=graph_name,
         relationship_types=[PUBLICATION_RELATIONSHIP],
         random_seed=42,
-    )
+    ).detect()
     operations = [
         lambda: detector_class(
             store,

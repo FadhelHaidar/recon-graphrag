@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import Any, Optional
 
 from recon_graphrag.graphdb.cypher import cypher_string_literal, escape_cypher_identifier
 from recon_graphrag.graphdb.memgraph.index_manager import IndexManager
@@ -39,6 +39,15 @@ class MemgraphGraphStore(BaseGraphStore):
 
     def _node_id_in(self, alias: str, list_expr: str) -> str:
         return f"id({alias}) IN [nid IN {list_expr} | toInteger(nid)]"
+
+    def _lookup_legacy_snapshot(self, snapshots: dict[Any, dict], row_id: Any) -> dict | None:
+        snapshot = snapshots.get(row_id)
+        if snapshot is None and isinstance(row_id, str):
+            try:
+                snapshot = snapshots.get(int(row_id))
+            except ValueError:
+                snapshot = None
+        return snapshot
 
     def _index_manager_cls(self):
         return IndexManager
