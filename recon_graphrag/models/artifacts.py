@@ -1,11 +1,4 @@
-"""Versioned artifact types for the GraphRAG pipeline.
-
-These types represent provenance-carrying domain objects that flow through
-extraction, aggregation, community reporting, and retrieval. They are
-database-neutral and use dataclasses consistent with ``extraction/types.py``.
-
-Version constants are module-level so a bump is deliberate and covered by tests.
-"""
+"""Versioned artifact types for provenance, claims, and community reports."""
 
 from __future__ import annotations
 
@@ -13,20 +6,13 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-# Version constants
 ARTIFACT_SCHEMA_VERSION = "1.1"
-ARTIFACT_PROMPT_VERSION = "0.1"  # updated when prompts change
+ARTIFACT_PROMPT_VERSION = "0.1"  # Updated when prompts change.
 
 
-# Provenance types
 @dataclass(frozen=True)
 class SourceReference:
-    """Internal provenance linking an observation back to its source chunk.
-
-    ``document_name`` is resolved from metadata keys such as ``title``,
-    ``source``, or ``filename``. Page values are present only for page-based
-    ingestion; plain text returns ``None``.
-    """
+    """Internal provenance linking an observation back to its source chunk."""
 
     document_id: str
     chunk_id: str
@@ -39,12 +25,7 @@ class SourceReference:
 
 @dataclass(frozen=True)
 class Citation:
-    """User-facing citation returned in search results.
-
-    ``metadata`` contains source metadata copied from the cited document and
-    chunk. It supports row/list-item use cases where arbitrary keys identify the
-    source record.
-    """
+    """User-facing citation returned in search results."""
 
     document_id: str
     chunk_id: str
@@ -57,17 +38,16 @@ class Citation:
 
 @dataclass
 class DocumentSource:
-    """Citations grouped by document for user-facing display."""
+    """Citations grouped by document for display."""
 
     document_id: str
     document_name: str | None
     chunk_list: list[Citation] = field(default_factory=list)
 
 
-# Observation types
 @dataclass
 class DescriptionObservation:
-    """A single description observation for an entity."""
+    """Single description observation for an entity."""
 
     entity_id: str
     description: str
@@ -75,10 +55,9 @@ class DescriptionObservation:
     created_at: str | None = None
 
 
-# Claim types
 @dataclass
 class ClaimRecord:
-    """A claim or covariate extracted from text (Phase 3 scope)."""
+    """Claim or covariate extracted from text."""
 
     id: str
     entity_id: str
@@ -95,14 +74,9 @@ class ClaimRecord:
     text_unit_id: str | None = None
 
 
-# Community report types
 @dataclass(frozen=True)
 class FindingReference:
-    """A typed reference from a finding to evidence in the community context.
-
-    ``target_id`` is the entity ID, relationship key (``source:type:target``),
-    or claim ID. ``target_type`` distinguishes what kind of evidence it is.
-    """
+    """Typed reference from a finding to evidence in the community context."""
 
     target_id: str
     target_type: str  # "entity", "relationship", "claim"
@@ -110,7 +84,7 @@ class FindingReference:
 
 @dataclass
 class CommunityFinding:
-    """A single finding within a community report."""
+    """Single finding within a community report."""
 
     id: str
     description: str
@@ -145,98 +119,66 @@ class CommunityReport:
     context_truncated: bool = False
 
 
-# Canonical rendering
 def source_ref(source: SourceReference) -> str:
-    """Stable reference rendering for a source."""
+    """Render a stable source reference tag."""
     return f"[Source:{source.document_id}:{source.chunk_id}]"
 
 
 def report_to_json(report: CommunityReport) -> str:
     """Serialize a community report to sorted-key JSON."""
-
-    def _ref_dict(r: FindingReference) -> dict[str, Any]:
-        return {"target_id": r.target_id, "target_type": r.target_type}
-
-    def _finding_dict(f: CommunityFinding) -> dict[str, Any]:
-        return {
-            "id": f.id,
-            "description": f.description,
-            "rank": f.rank,
-            "references": [_ref_dict(r) for r in f.references],
-        }
-
-    def _version_dict(v: ArtifactVersion) -> dict[str, Any]:
-        return {
-            "schema_version": v.schema_version,
-            "prompt_version": v.prompt_version,
-            "input_fingerprint": v.input_fingerprint,
-            "created_at": v.created_at,
-        }
-
     data = {
         "id": report.id,
         "community_id": report.community_id,
         "level": report.level,
         "title": report.title,
-        "findings": [_finding_dict(f) for f in report.findings],
+        "findings": [
+            {
+                "id": f.id, "description": f.description, "rank": f.rank,
+                "references": [{"target_id": r.target_id, "target_type": r.target_type} for r in f.references],
+            }
+            for f in report.findings
+        ],
         "summary": report.summary,
         "rating": report.rating,
         "rating_explanation": report.rating_explanation,
-        "version": _version_dict(report.version),
+        "version": {
+            "schema_version": report.version.schema_version,
+            "prompt_version": report.version.prompt_version,
+            "input_fingerprint": report.version.input_fingerprint,
+            "created_at": report.version.created_at,
+        },
     }
     return json.dumps(data, indent=2, sort_keys=True)
 
 
 def report_to_text(report: CommunityReport) -> str:
-    """Render a community report as plain text for storage and retrieval.
-
-    Title, summary, rating (if present), and findings in stable order.
-    This produces a stable text representation for global and DRIFT search.
-    """
-    sorted_findings = sorted(report.findings, key=lambda f: (-f.rank, f.id))
-    lines = []
-    if report.title:
-        lines.append(report.title)
+    """Render a community report as plain text for storage and retrieval."""
+    lines = [report.title] if report.title else []
     lines.append(f"Community {report.community_id} (level {report.level})")
     if report.rating is not None:
         lines.append(f"Rating: {report.rating}")
         if report.rating_explanation:
             lines.append(report.rating_explanation)
+    sorted_findings = sorted(report.findings, key=lambda f: (-f.rank, f.id))
     if sorted_findings:
         lines.append("")
         for f in sorted_findings:
-            ref_text = ", ".join(
-                f"{r.target_type}:{r.target_id}" for r in f.references
-            )
-            suffix = f" [refs: {ref_text}]" if ref_text else ""
-            lines.append(f"- {f.description}{suffix}")
+            refs = ", ".join(f"{r.target_type}:{r.target_id}" for r in f.references)
+            lines.append(f"- {f.description}{f' [refs: {refs}]' if refs else ''}")
     if report.summary:
-        lines.append("")
-        lines.append(report.summary)
+        lines.extend(["", report.summary])
     return "\n".join(lines)
 
 
 def citation_excerpt(text: str, max_chars: int = 200) -> str:
-    """Produce a bounded excerpt from chunk text for citations."""
-    if len(text) <= max_chars:
-        return text
-    return text[:max_chars] + "..."
+    """Return a bounded excerpt from chunk text for citations."""
+    return text if len(text) <= max_chars else text[:max_chars] + "..."
 
 
 __all__ = [
-    "ARTIFACT_SCHEMA_VERSION",
-    "ARTIFACT_PROMPT_VERSION",
-    "SourceReference",
-    "Citation",
-    "DocumentSource",
-    "DescriptionObservation",
-    "ClaimRecord",
-    "FindingReference",
-    "CommunityFinding",
-    "ArtifactVersion",
-    "CommunityReport",
+    "ARTIFACT_PROMPT_VERSION", "ARTIFACT_SCHEMA_VERSION", "ArtifactVersion",
+    "Citation", "ClaimRecord", "CommunityFinding", "CommunityReport",
+    "DescriptionObservation", "DocumentSource", "FindingReference",
+    "SourceReference", "citation_excerpt", "report_to_json", "report_to_text",
     "source_ref",
-    "report_to_json",
-    "report_to_text",
-    "citation_excerpt",
 ]

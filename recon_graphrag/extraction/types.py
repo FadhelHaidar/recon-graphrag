@@ -1,19 +1,15 @@
-"""Database-neutral graph data types.
-
-Defines neutral graph objects independent from Neo4j, Postgres, or any other
-database.
-"""
+"""Extraction-stage intermediate graph types."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
 
-from recon_graphrag.models.artifacts import ClaimRecord, DescriptionObservation
-
 
 @dataclass
 class ExtractedNode:
+    """Entity extracted from a chunk before validation and assembly."""
+
     id: str
     label: str
     properties: dict[str, Any] = field(default_factory=dict)
@@ -23,6 +19,8 @@ class ExtractedNode:
 
 @dataclass
 class ExtractedRelationship:
+    """Relationship extracted from a chunk before validation and assembly."""
+
     source_id: str
     target_id: str
     type: str
@@ -31,7 +29,7 @@ class ExtractedRelationship:
 
 @dataclass
 class ExtractedClaim:
-    """A claim extracted by the LLM before validation and persistence."""
+    """Claim extracted by the LLM before validation and persistence."""
 
     subject_entity_id: str
     claim_type: str
@@ -46,64 +44,7 @@ class ExtractedClaim:
 
 @dataclass
 class GraphExtraction:
+    """Nodes and relationships extracted from one or more chunks."""
+
     nodes: list[ExtractedNode] = field(default_factory=list)
     relationships: list[ExtractedRelationship] = field(default_factory=list)
-
-
-@dataclass
-class DocumentRecord:
-    id: str
-    text_hash: str
-    metadata: dict[str, Any] = field(default_factory=dict)
-    graph_name: str = "entity-graph"
-
-
-@dataclass
-class ChunkRecord:
-    id: str
-    document_id: str
-    text: str
-    index: int
-    metadata: dict[str, Any] = field(default_factory=dict)
-    graph_name: str = "entity-graph"
-
-
-@dataclass
-class EntityRecord:
-    id: str
-    type: str
-    properties: dict[str, Any] = field(default_factory=dict)
-    graph_name: str = "entity-graph"
-    canonical_key: str | None = None
-    human_readable_id: str | None = None
-    description_observations: list[DescriptionObservation] = field(default_factory=list)
-
-
-@dataclass
-class RelationshipRecord:
-    id: str
-    source_id: str
-    target_id: str
-    type: str
-    properties: dict[str, Any] = field(default_factory=dict)
-    graph_name: str = "entity-graph"
-    observation_count: int = 1
-    strength: float | None = None
-
-
-@dataclass
-class EvidenceLink:
-    chunk_id: str
-    entity_id: str
-    graph_name: str = "entity-graph"
-
-
-@dataclass
-class GraphDocument:
-    document: DocumentRecord
-    chunks: list[ChunkRecord]
-    entities: list[EntityRecord]
-    relationships: list[RelationshipRecord]
-    evidence_links: list[EvidenceLink]
-    claims: list[ClaimRecord] = field(default_factory=list)
-    assembly_review_groups: list[dict[str, Any]] = field(default_factory=list)

@@ -10,7 +10,7 @@ import time
 
 from tqdm import tqdm
 
-from recon_graphrag.description_text import (
+from recon_graphrag.models.text import (
     entity_summary_fingerprint,
     summary_context_properties,
 )

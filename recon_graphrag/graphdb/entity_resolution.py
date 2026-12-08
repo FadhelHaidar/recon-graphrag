@@ -15,7 +15,7 @@ from typing import Any, cast
 from rapidfuzz import fuzz
 from tqdm.asyncio import tqdm_asyncio
 
-from recon_graphrag.entity_text import entity_domain_type
+from recon_graphrag.models.text import entity_domain_type
 from recon_graphrag.graphdb._entity_resolution_candidates import (
     _ORG_SUFFIX_PATTERN,
     _ORG_SUFFIXES,

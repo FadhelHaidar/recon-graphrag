@@ -10,7 +10,7 @@ from typing import Any
 from tqdm.asyncio import tqdm_asyncio
 
 from recon_graphrag.embeddings.base import _can_batch_embed
-from recon_graphrag.entity_text import text_fingerprint
+from recon_graphrag.models.text import text_fingerprint
 
 _EMBED_API_BATCH_SIZE = 64
 

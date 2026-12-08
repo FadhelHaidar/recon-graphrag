@@ -6,9 +6,6 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
-from recon_graphrag.description_text import entity_summary_fingerprint
-from recon_graphrag.entity_text import entity_embedding_fingerprint, text_fingerprint
-from recon_graphrag.extraction.types import GraphDocument
 from recon_graphrag.graphdb._provenance import (
     build_uid as _build_uid,
 )
@@ -16,6 +13,12 @@ from recon_graphrag.graphdb._provenance import (
     contribution_entries,
     encode_contributions,
     raw_descriptions,
+)
+from recon_graphrag.models.graph import GraphDocument
+from recon_graphrag.models.text import (
+    entity_embedding_fingerprint,
+    entity_summary_fingerprint,
+    text_fingerprint,
 )
 
 _SUMMARY_RESET_FIELDS = (

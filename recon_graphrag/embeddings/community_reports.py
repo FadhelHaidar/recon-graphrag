@@ -13,10 +13,10 @@ from typing import Any, cast
 
 from recon_graphrag.embeddings._runner import embed_texts_concurrently
 from recon_graphrag.embeddings.base import BaseEmbedder
-from recon_graphrag.entity_text import embedder_fingerprint
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.graphdb.store_base import _GENERATION_UNGUARDED
-from recon_graphrag.report_text import (
+from recon_graphrag.models.text import (
+    embedder_fingerprint,
     report_embedding_fingerprint,
     report_embedding_text,
 )

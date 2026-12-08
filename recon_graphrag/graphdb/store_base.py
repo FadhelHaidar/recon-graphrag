@@ -14,8 +14,8 @@ from typing import Any, LiteralString, Optional, Protocol, cast
 
 import neo4j
 
-from recon_graphrag.entity_text import entity_embedding_fingerprint, text_fingerprint
-from recon_graphrag.extraction.types import GraphDocument
+from recon_graphrag.models.graph import GraphDocument
+from recon_graphrag.models.text import entity_embedding_fingerprint, text_fingerprint
 from recon_graphrag.graphdb._store_community_reports import (
     _COMMUNITY_SNAPSHOT_MATCH_CLAUSES,
     _GENERATION_UNGUARDED,

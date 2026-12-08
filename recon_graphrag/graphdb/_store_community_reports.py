@@ -11,7 +11,7 @@ from recon_graphrag.models.artifacts import (
     report_to_json,
     report_to_text,
 )
-from recon_graphrag.report_text import report_embedding_fingerprint
+from recon_graphrag.models.text import report_embedding_fingerprint
 
 # Selection may omit the generation predicate. Guarded writes never do.
 _GENERATION_UNGUARDED: object = object()

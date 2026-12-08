@@ -11,20 +11,22 @@ from typing import Any
 from recon_graphrag.extraction.chunking import TextChunk
 from recon_graphrag.extraction.schema import GraphSchema
 from recon_graphrag.extraction.types import (
-    ChunkRecord,
-    DocumentRecord,
-    EntityRecord,
-    EvidenceLink,
     ExtractedClaim,
     ExtractedNode,
-    GraphDocument,
     GraphExtraction,
-    RelationshipRecord,
 )
 from recon_graphrag.models.artifacts import (
     ClaimRecord,
     DescriptionObservation,
     SourceReference,
+)
+from recon_graphrag.models.graph import (
+    ChunkRecord,
+    DocumentRecord,
+    EntityRecord,
+    EvidenceLink,
+    GraphDocument,
+    RelationshipRecord,
 )
 
 # Maximum characters for consolidated entity descriptions.

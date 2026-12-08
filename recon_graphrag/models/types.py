@@ -1,4 +1,4 @@
-"""Shared data types for the SDK."""
+"""Shared search result and index configuration dataclasses."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from recon_graphrag.models.artifacts import Citation, DocumentSource
 
 @dataclass
 class SearchResult:
-    """Result from any search mode."""
+    """Result from a local, global, or DRIFT search."""
 
     query: str
     mode: str  # "local", "global", "drift"
@@ -17,8 +17,7 @@ class SearchResult:
     context: str = ""
     citations: list[Citation] = field(default_factory=list)
     metadata: dict = field(default_factory=dict)
-    # Structured evidence included in synthesis: {"nodes", "edges", "provenance",
-    # "truncation"}. Empty unless the search opted in via include_graph_evidence.
+    # Populated only when the caller sets include_graph_evidence=True.
     graph: dict = field(default_factory=dict)
 
     def __str__(self) -> str:
@@ -26,17 +25,13 @@ class SearchResult:
 
     @property
     def sources(self) -> list[DocumentSource]:
-        """Group citations by document for user-facing display."""
+        """Group citations by document for display."""
         by_doc: dict[str, list[Citation]] = {}
-        for c in self.citations:
-            by_doc.setdefault(c.document_id, []).append(c)
+        for citation in self.citations:
+            by_doc.setdefault(citation.document_id, []).append(citation)
         return [
-            DocumentSource(
-                document_id=doc_id,
-                document_name=chunk_list[0].document_name if chunk_list else None,
-                chunk_list=chunk_list,
-            )
-            for doc_id, chunk_list in by_doc.items()
+            DocumentSource(doc_id, chunks[0].document_name if chunks else None, chunks)
+            for doc_id, chunks in by_doc.items()
         ]
 
 

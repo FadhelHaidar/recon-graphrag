@@ -30,7 +30,7 @@ from copy import copy
 from typing import Any
 from uuid import uuid4
 
-from recon_graphrag.extraction.types import GraphDocument
+from recon_graphrag.models.graph import GraphDocument
 from recon_graphrag.graphdb._provenance import build_uid as _build_uid
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.graphdb.cypher import escape_cypher_identifier

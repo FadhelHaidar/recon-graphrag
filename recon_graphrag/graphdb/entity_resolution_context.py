@@ -6,28 +6,13 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 
-CONTEXT_VALUE_LIMIT = 500
-CONTEXT_SEQUENCE_LIMIT = 8
-
-STANDARD_CONTEXT_FIELDS = (
-    "name",
-    "title",
-    "description",
-    "canonical_key",
-    "human_readable_id",
-    "aliases",
+from recon_graphrag.models.text import (
+    INTERNAL_CONTEXT_FIELDS,
+    STANDARD_CONTEXT_FIELDS,
 )
 
-INTERNAL_CONTEXT_FIELDS = {
-    "embedding",
-    "graph_name",
-    "id",
-    "created",
-    "updated",
-    "text",
-    "text_hash",
-    "source_chunk_ids",
-}
+CONTEXT_VALUE_LIMIT = 500
+CONTEXT_SEQUENCE_LIMIT = 8
 
 
 def build_entity_profiles(

@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
-from recon_graphrag.extraction.types import DocumentRecord, GraphDocument
+from recon_graphrag.models.graph import DocumentRecord, GraphDocument
 from recon_graphrag.pipelines._writer_rows import (
     _DocumentState,
     _EntityLock,

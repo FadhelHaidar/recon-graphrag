@@ -13,7 +13,7 @@ import math
 
 from recon_graphrag.embeddings._runner import run_node_embedding_loop
 from recon_graphrag.embeddings.base import _DEFAULT_CONCURRENCY, BaseEmbedder
-from recon_graphrag.entity_text import embedder_fingerprint
+from recon_graphrag.models.text import embedder_fingerprint
 from recon_graphrag.graphdb.base import GraphStore
 
 logger = logging.getLogger(__name__)

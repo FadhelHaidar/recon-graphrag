@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
-from recon_graphrag.extraction.types import GraphDocument
 from recon_graphrag.models.artifacts import CommunityReport
+from recon_graphrag.models.graph import GraphDocument
 from recon_graphrag.models.types import IndexConfig
 
 

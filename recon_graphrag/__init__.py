@@ -10,8 +10,6 @@ from recon_graphrag.communities import (
     CommunitySummarizer,
 )
 
-# Config
-from recon_graphrag.config.settings import PipelineConfig
 from recon_graphrag.embeddings import (
     BaseEmbedder,
     ChunkEmbedder,
@@ -20,7 +18,7 @@ from recon_graphrag.embeddings import (
     ModelParamsEmbedder,
     create_embedder,
 )
-from recon_graphrag.extraction.artifacts import (
+from recon_graphrag.models.graph import (
     graph_document_from_dict,
     graph_document_to_dict,
     load_graph_document_json,
@@ -171,8 +169,6 @@ __all__ = [
     "CommunityDetector",
     "CommunitySummarizer",
     "CommunityPipeline",
-    # Config
-    "PipelineConfig",
 ]
 
 

@@ -10,7 +10,7 @@ import logging
 
 from recon_graphrag.embeddings._runner import run_node_embedding_loop
 from recon_graphrag.embeddings.base import _DEFAULT_CONCURRENCY, BaseEmbedder
-from recon_graphrag.entity_text import (
+from recon_graphrag.models.text import (
     embedder_fingerprint,
     entity_embedding_text,
     value_to_text,
