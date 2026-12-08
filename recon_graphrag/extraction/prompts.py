@@ -7,7 +7,8 @@ from recon_graphrag.utils.templates import format_template, has_placeholder
 _JSON_FORMAT_SECTION = """JSON format:
 {
   "nodes": [
-    {"id": "person:example", "label": "Person", "properties": {"name": "Example"}}
+    {"id": "person:example", "label": "Person",
+     "properties": {"name": "Example", "description": "Concise description supported by the text."}}
   ],
   "relationships": [
     {"source_id": "person:example", "target_id": "movie:example", "type": "ACTED_IN",
@@ -94,7 +95,8 @@ class SchemaPromptBuilder:
 7. Prefer IDs in this format: "<label>:<normalized-name>".
 8. Return valid JSON only. Do not include markdown.
 9. If there are no valid nodes or relationships, return empty arrays.
-10. Every relationship should include a numeric "weight" property (1.0 for normal, higher for repeated/strong, lower positive for weak).""",
+10. Every relationship should include a numeric "weight" property (1.0 for normal, higher for repeated/strong, lower positive for weak).
+11. Every node should include a concise "description" property grounded in the text.""",
             _JSON_FORMAT_SECTION,
         ]
         if not has_t:

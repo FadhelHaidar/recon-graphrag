@@ -66,6 +66,8 @@ def test_prompt_includes_labels_and_patterns():
     assert "Return valid JSON only" in prompt
     assert 'numeric "weight" property' in prompt
     assert '"weight": 1.0' in prompt
+    assert 'concise "description" property' in prompt
+    assert '"description": "Concise description supported by the text."' in prompt
 
 
 def test_claim_prompt_includes_entity_ids():
