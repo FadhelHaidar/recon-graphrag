@@ -1,4 +1,4 @@
-"""Memgraph graph database backend package."""
+"""Memgraph graph database backend."""
 
 from __future__ import annotations
 
@@ -8,10 +8,7 @@ if TYPE_CHECKING:
     from recon_graphrag.graphdb.memgraph.index_manager import IndexManager
     from recon_graphrag.graphdb.memgraph.store import MemgraphGraphStore
 
-__all__ = [
-    "MemgraphGraphStore",
-    "IndexManager",
-]
+__all__ = ["MemgraphGraphStore", "IndexManager"]
 
 
 def __getattr__(name: str):
