@@ -19,6 +19,7 @@ from pathlib import Path
 
 from typing import Any
 
+from recon_graphrag import create_entity_resolver
 from recon_graphrag.retrieval.search_drift import DriftSearchRetriever
 from recon_graphrag.retrieval.search_global import GlobalSearchRetriever
 from recon_graphrag.retrieval.search_local import LocalSearchRetriever
@@ -98,19 +99,14 @@ def parse_args():
 
 async def _dedup_dry_run(store, strategy: str, embedder, llm) -> dict:
     try:
-        if strategy == "exact":
-            return await store.resolve_entities_exact(dry_run=True)
-        if strategy == "normalized":
-            return await store.resolve_entities_normalized(dry_run=True)
-        if strategy == "fuzzy":
-            return await store.resolve_entities_fuzzy(dry_run=True)
-        if strategy == "hybrid":
-            return await store.resolve_entities_hybrid(
-                dry_run=True,
-                embedder=embedder,
-                llm=llm,
-            )
-        return {"error": f"Unknown strategy: {strategy}"}
+        if strategy not in {"exact", "normalized", "fuzzy", "hybrid"}:
+            return {"error": f"Unknown strategy: {strategy}"}
+        return await create_entity_resolver(store).resolve(
+            strategy=strategy,
+            dry_run=True,
+            embedder=embedder,
+            llm=llm,
+        )
     except Exception as exc:
         return {"error": str(exc)}
 

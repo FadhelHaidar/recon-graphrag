@@ -120,22 +120,31 @@ Provide a detailed answer. If the context does not contain enough information, s
 
 Answer:"""
 
-SYNTHETIC_GLOBAL_MAP_PROMPT = """Based on this report segment, answer the question.
+SYNTHETIC_GLOBAL_MAP_PROMPT = """Based on this report segment, extract scored evidence points that help answer the question.
 
 Question: {query}
 
 Report Segment:
 {batch_text}
 
-Provide a partial answer. Return valid JSON only.
+Instructions:
+1. Extract distinct points supported by the reports.
+2. Score each point from 0 (not relevant) to 100 (directly answers the question).
+3. Copy exact report IDs from each "Report {{id}}:" header without the "Report " prefix or trailing colon.
+4. Return valid JSON only.
 
 JSON format:
 {{
-  "answer": "Your partial answer...",
-  "helpfulness": 50,
-  "report_ids": [],
-  "references": []
+  "points": [
+    {{
+      "description": "A self-contained point supported by the reports.",
+      "score": 75,
+      "report_ids": ["1"]
+    }}
+  ]
 }}
+
+Return an empty "points" array if the segment contains no relevant information.
 """
 
 SYNTHETIC_GLOBAL_REDUCE_PROMPT = """Synthesize these perspectives into a final answer.

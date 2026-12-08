@@ -10,7 +10,11 @@ import pytest
 from openai import APIConnectionError, APIStatusError, APITimeoutError
 
 from recon_graphrag.extraction.schema import GraphSchema, NodeType
-from recon_graphrag.extraction.types import ChunkRecord, ExtractedNode, GraphExtraction
+from recon_graphrag.models.graph import ChunkRecord
+from recon_graphrag.extraction.types import (
+    ExtractedNode,
+    GraphExtraction,
+)
 from recon_graphrag.llm.factory import _openai_chat_response_to_llm_response
 from recon_graphrag.pipelines.graphrag_pipeline import GraphBuilderPipeline
 from recon_graphrag.providers._compat import OpenAICompatibleProviderError

@@ -15,8 +15,8 @@ import inspect
 import os
 from pathlib import Path
 
+from recon_graphrag import save_graph_document_json
 from recon_graphrag.extraction.assembler import GraphDocumentAssembler
-from recon_graphrag.extraction.artifacts import save_graph_document_json
 from recon_graphrag.extraction.chunking import PageWindowBuilder
 from recon_graphrag.extraction.extractor import LLMGraphExtractor
 from recon_graphrag.extraction.prompts import SchemaPromptBuilder

@@ -8,24 +8,47 @@ from typing import Any, cast
 
 import pytest
 
+from recon_graphrag.communities.factory import (
+    _DETECTOR_FACTORIES,
+    create_community_detector,
+    register_community_detector,
+)
 from recon_graphrag.communities.pipeline import CommunityPipeline
 from recon_graphrag.utils.tokens import TiktokenTokenCounter
 from tests.pipelines.test_async_offload import BlockingCalls, with_heartbeat
 
 
+class _FakeStoreDetector:
+    def __init__(self, graph_store, **kwargs):
+        self.graph_store = graph_store
+        self.kwargs = kwargs
+
+    def detect_with_generation(self):
+        return self.graph_store.detect_with_generation(**self.kwargs)
+
+
+@pytest.fixture(autouse=True)
+def _register_fake_detector(monkeypatch):
+    monkeypatch.setitem(_DETECTOR_FACTORIES, "fake-pipeline-test", _FakeStoreDetector)
+
+
 class FakeGraphStore:
+    backend_name = "fake-pipeline-test"
+
     def __init__(self):
         self.detect_kwargs: dict = {}
 
     def count_communities_with_reports(self, graph_name):
         return 0
 
-    def detect_communities(self, **kwargs):
+    def detect_with_generation(self, **kwargs):
         self.detect_kwargs = kwargs
-        return []
+        return [], None
 
 
 class FakeGraphStoreWithCommunities:
+    backend_name = "fake-pipeline-test"
+
     def __init__(self, communities):
         self._communities = communities
         self.detect_kwargs: dict = {}
@@ -34,9 +57,12 @@ class FakeGraphStoreWithCommunities:
     def count_communities_with_reports(self, graph_name):
         return 0
 
-    def detect_communities(self, **kwargs):
+    def detect_with_generation(self, **kwargs):
         self.detect_kwargs = kwargs
-        return self._communities
+        return self._communities, None
+
+    def get_community_generations(self, graph_name, level=None):
+        return [None]
 
     def get_communities(self, graph_name, level=None):
         return [c for c in self._communities if c["level"] == level]
@@ -70,11 +96,14 @@ class FakeGraphStoreWithCommunities:
     def get_community_reports_by_keys(self, graph_name, keys, top_k):
         return []
 
-    def store_community_report(self, report, graph_name):
+    def store_community_report(self, report, graph_name, *, expected_generation=None):
         self.reports.append((graph_name, report.community_id, report.level, report.summary))
+        return True
 
-    def mark_community_report_failed(self, graph_name, community_id, level, error):
-        pass
+    def mark_community_report_failed(
+        self, graph_name, community_id, level, error, *, expected_generation=None
+    ):
+        return True
 
 
 @pytest.mark.asyncio
@@ -341,59 +370,51 @@ class GuardedPipelineStore(FakeGraphStoreWithCommunities):
         self.guarded_failures: list[tuple[str, str, int, str, str | None]] = []
         self.report_results: list[bool] = []
 
-    def detect_communities(self, **kwargs):
-        self.public_detect_calls += 1
-        return self._communities
-
-    def _detect_communities_with_generation(self, **kwargs):
+    def detect_with_generation(self, **kwargs):
         self.detect_kwargs = kwargs
         return self._communities, self.detected_generation
 
-    def _get_community_generations(self, graph_name, level):
+    def get_community_generations(self, graph_name, level=None):
         self.read_levels.append(level)
         if not self.generation_reads:
             return [self.detected_generation]
         observed = self.generation_reads.pop(0)
         return observed if isinstance(observed, list) else [observed]
 
-    def _store_community_report_guarded(
-        self, report, graph_name, *, expected_generation
+    def store_community_report(
+        self, report, graph_name, *, expected_generation=None
     ):
         self.guarded_reports.append(
             (graph_name, report.community_id, expected_generation)
         )
         return self.report_results.pop(0) if self.report_results else True
 
-    def _mark_community_report_failed_guarded(
+    def mark_community_report_failed(
         self,
         graph_name,
         community_id,
         level,
         error,
         *,
-        expected_generation,
+        expected_generation=None,
     ):
         self.guarded_failures.append(
             (graph_name, community_id, level, error, expected_generation)
         )
         return True
 
-    def _get_unembedded_community_reports_for_embedding(self, *args, **kwargs):
+    def get_unembedded_community_reports(self, *args, **kwargs):
         return []
 
-    def _upsert_community_report_vectors_guarded(self, *args, **kwargs):
+    def upsert_community_report_vectors(self, *args, **kwargs):
         return 0
 
-    def _mark_community_report_embedding_failed_guarded(self, *args, **kwargs):
+    def mark_community_report_embedding_failed(self, *args, **kwargs):
         return True
 
     def get_communities(self, graph_name, level=None):
         self.community_levels_read.append(level)
         return super().get_communities(graph_name, level=level)
-
-    def store_community_report(self, report, graph_name):
-        self.public_store_calls += 1
-        super().store_community_report(report, graph_name)
 
 
 class PipelineReportLLM:
@@ -552,19 +573,18 @@ async def test_guarded_build_detects_supersession_after_the_last_report():
 async def test_guarded_build_skips_embedding_when_replaced_before_embedding(
     monkeypatch,
 ):
-    from recon_graphrag.embeddings.community_reports import CommunityReportEmbedder
+    from recon_graphrag.communities.embedder import CommunityReportEmbedder
 
     calls: list[tuple[str, str | None]] = []
 
-    async def fake_embed(self, graph_name, expected_generation):
-        calls.append((graph_name, expected_generation))
+    async def fake_embed(self, batch_size=500, *, expected_generation=None):
+        calls.append((self.graph_name, expected_generation))
         return 2
 
     monkeypatch.setattr(
         CommunityReportEmbedder,
-        "_embed_reports_for_generation",
+        "embed_reports",
         fake_embed,
-        raising=False,
     )
     store = GuardedPipelineStore(
         [{"id": "c0", "level": 0, "entity_count": 2}],
@@ -585,19 +605,18 @@ async def test_guarded_build_skips_embedding_when_replaced_before_embedding(
 async def test_guarded_build_carries_the_bound_generation_to_embedding(
     monkeypatch,
 ):
-    from recon_graphrag.embeddings.community_reports import CommunityReportEmbedder
+    from recon_graphrag.communities.embedder import CommunityReportEmbedder
 
     calls: list[tuple[str, str | None]] = []
 
-    async def fake_embed(self, graph_name, expected_generation):
-        calls.append((graph_name, expected_generation))
+    async def fake_embed(self, batch_size=500, *, expected_generation=None):
+        calls.append((self.graph_name, expected_generation))
         return 2
 
     monkeypatch.setattr(
         CommunityReportEmbedder,
-        "_embed_reports_for_generation",
+        "embed_reports",
         fake_embed,
-        raising=False,
     )
     store = GuardedPipelineStore(
         [{"id": "c0", "level": 0, "entity_count": 2}],
@@ -616,16 +635,15 @@ async def test_guarded_build_carries_the_bound_generation_to_embedding(
 async def test_guarded_build_detects_supersession_after_the_last_vector(
     monkeypatch,
 ):
-    from recon_graphrag.embeddings.community_reports import CommunityReportEmbedder
+    from recon_graphrag.communities.embedder import CommunityReportEmbedder
 
-    async def fake_embed(self, graph_name, expected_generation):
+    async def fake_embed(self, batch_size=500, *, expected_generation=None):
         return 2
 
     monkeypatch.setattr(
         CommunityReportEmbedder,
-        "_embed_reports_for_generation",
+        "embed_reports",
         fake_embed,
-        raising=False,
     )
     store = GuardedPipelineStore(
         [{"id": "c0", "level": 0, "entity_count": 2}],
@@ -641,72 +659,48 @@ async def test_guarded_build_detects_supersession_after_the_last_vector(
     ]
 
 
-@pytest.mark.asyncio
-async def test_custom_store_without_guards_warns_and_keeps_the_public_path(caplog):
-    store = FakeGraphStoreWithCommunities(
-        [{"id": "c0", "level": 0, "entity_count": 2}]
-    )
+def test_create_community_detector_and_custom_registration(monkeypatch):
+    monkeypatch.setattr("recon_graphrag.communities.factory._DETECTOR_FACTORIES", {})
 
-    with caplog.at_level(logging.WARNING):
-        result = await _pipeline(store).build()
+    class UnknownStore:
+        backend_name = None
 
-    assert result["status"] == "completed"
-    assert result["reports"] == 1
-    assert store.detect_kwargs["graph_name"] == "test-graph"
-    assert "not provide the private community generation guards" in caplog.text
+    with pytest.raises(TypeError, match="No community detector registered"):
+        create_community_detector(cast(Any, UnknownStore()))
 
+    with pytest.raises(ValueError, match="non-empty string"):
+        register_community_detector("", _FakeStoreDetector)  # type: ignore[arg-type]
 
-@pytest.mark.asyncio
-async def test_store_without_private_detection_keeps_the_public_unguarded_path(
-    caplog, monkeypatch
-):
-    monkeypatch.delattr(
-        GuardedPipelineStore,
-        "_detect_communities_with_generation",
-        raising=False,
-    )
-    store = GuardedPipelineStore(
-        [{"id": "c0", "level": 0, "entity_count": 2}],
-        generation_reads=["generation-a"],
-    )
+    register_community_detector("CustomDB", _FakeStoreDetector)
 
-    with caplog.at_level(logging.WARNING):
-        result = await _pipeline(store).build()
+    class CustomStore:
+        backend_name = "customdb"
 
-    assert result["status"] == "completed"
-    assert result["reports"] == 1
-    assert store.public_detect_calls == 1
-    assert store.public_store_calls == 1
-    assert store.guarded_reports == []
-    assert "does not provide _detect_communities_with_generation" in caplog.text
+    detector = create_community_detector(cast(Any, CustomStore()), graph_name="g1")
+    assert isinstance(detector, _FakeStoreDetector)
+    assert detector.kwargs["graph_name"] == "g1"
 
 
 @pytest.mark.asyncio
-async def test_guarded_build_skips_an_embedder_without_generation_support(
-    monkeypatch, caplog
-):
-    from recon_graphrag.embeddings.community_reports import CommunityReportEmbedder
+async def test_pipeline_uses_injected_community_detector():
+    class Store:
+        backend_name = None
 
-    async def fail_public_embedding(self, batch_size=500):
-        raise AssertionError("public embedding path used")
+        def count_communities_with_reports(self, graph_name):
+            return 0
 
-    monkeypatch.setattr(
-        CommunityReportEmbedder, "_embed_reports_for_generation", None
-    )
-    monkeypatch.setattr(
-        CommunityReportEmbedder, "embed_reports", fail_public_embedding
-    )
-    store = GuardedPipelineStore(
-        [{"id": "c0", "level": 0, "entity_count": 2}],
-        generation_reads=["generation-a", "generation-a"],
-    )
+    class InjectedDetector:
+        def detect_with_generation(self):
+            return [], "gen-injected"
 
-    with caplog.at_level(logging.WARNING):
-        result = await _pipeline(store, embedder=PipelineFakeEmbedder()).build()
+    result = await CommunityPipeline(
+        graph_store=cast(Any, Store()),
+        llm=cast(Any, object()),
+        community_detector=cast(Any, InjectedDetector()),
+    ).build()
 
-    assert result["embedded_reports"] == 0
     assert result["status"] == "completed"
-    assert "report embeddings are skipped" in caplog.text
+    assert result["communities"] == 0
 
 
 class BlockingGuardedPipelineStore(GuardedPipelineStore, BlockingCalls):
@@ -720,13 +714,13 @@ class BlockingGuardedPipelineStore(GuardedPipelineStore, BlockingCalls):
         self.block("preflight")
         return super().count_communities_with_reports(graph_name)
 
-    def _detect_communities_with_generation(self, **kwargs):
+    def detect_with_generation(self, **kwargs):
         self.block("detection")
-        return super()._detect_communities_with_generation(**kwargs)
+        return super().detect_with_generation(**kwargs)
 
-    def _get_community_generations(self, graph_name, level):
+    def get_community_generations(self, graph_name, level=None):
         self.block("generation")
-        return super()._get_community_generations(graph_name, level)
+        return super().get_community_generations(graph_name, level)
 
     def get_communities(self, graph_name, level=None):
         self.block("communities")
@@ -748,11 +742,11 @@ class BlockingGuardedPipelineStore(GuardedPipelineStore, BlockingCalls):
             graph_name, community_id, level, child_level
         )
 
-    def _store_community_report_guarded(
-        self, report, graph_name, *, expected_generation
+    def store_community_report(
+        self, report, graph_name, *, expected_generation=None
     ):
         self.block("report_write")
-        return super()._store_community_report_guarded(
+        return super().store_community_report(
             report, graph_name, expected_generation=expected_generation
         )
 
@@ -784,6 +778,8 @@ async def test_pipeline_preflight_detection_and_report_reads_run_off_loop():
 class GatedDetectionStore:
     """Detection blocks on a test gate so cancellation timing is deterministic."""
 
+    backend_name = "fake-pipeline-test"
+
     def __init__(self):
         self.detection_started = threading.Event()
         self.release_detection = threading.Event()
@@ -794,14 +790,14 @@ class GatedDetectionStore:
     def count_communities_with_reports(self, graph_name):
         return 0
 
-    def _detect_communities_with_generation(self, **kwargs):
+    def detect_with_generation(self, **kwargs):
         self.detection_calls += 1
         self.detection_started.set()
         self.release_detection.wait(5)
         self.detection_finished.set()
         return [{"id": "c0", "level": 0, "entity_count": 1}], "generation-a"
 
-    def _get_community_generations(self, graph_name, level):
+    def get_community_generations(self, graph_name, level=None):
         self.follow_on_calls.append("generation")
         return ["generation-a"]
 
@@ -809,14 +805,14 @@ class GatedDetectionStore:
         self.follow_on_calls.append("communities")
         return []
 
-    def _store_community_report_guarded(
-        self, report, graph_name, *, expected_generation
+    def store_community_report(
+        self, report, graph_name, *, expected_generation=None
     ):
         self.follow_on_calls.append("report_write")
         return True
 
-    def _mark_community_report_failed_guarded(
-        self, graph_name, community_id, level, error, *, expected_generation
+    def mark_community_report_failed(
+        self, graph_name, community_id, level, error, *, expected_generation=None
     ):
         self.follow_on_calls.append("failure_write")
         return True

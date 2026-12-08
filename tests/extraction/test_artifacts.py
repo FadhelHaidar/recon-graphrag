@@ -4,27 +4,25 @@ from __future__ import annotations
 
 from typing import cast
 
-from recon_graphrag.extraction.artifacts import (
-    graph_document_from_dict,
-    graph_document_to_dict,
-    load_graph_document_json,
-    save_graph_document_json,
+from recon_graphrag.graphdb.base import GraphStore
+from recon_graphrag.graphdb.writer import CypherGraphWriter
+from recon_graphrag.models.artifacts import (
+    ClaimRecord,
+    DescriptionObservation,
+    SourceReference,
 )
-from recon_graphrag.extraction.types import (
+from recon_graphrag.models.graph import (
     ChunkRecord,
     DocumentRecord,
     EntityRecord,
     EvidenceLink,
     GraphDocument,
     RelationshipRecord,
+    graph_document_from_dict,
+    graph_document_to_dict,
+    load_graph_document_json,
+    save_graph_document_json,
 )
-from recon_graphrag.graphdb.base import GraphStore
-from recon_graphrag.models.artifacts import (
-    ClaimRecord,
-    DescriptionObservation,
-    SourceReference,
-)
-from recon_graphrag.pipelines.writer import CypherGraphWriter
 from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
 
 

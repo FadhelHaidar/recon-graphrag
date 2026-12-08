@@ -23,7 +23,7 @@ from uuid import uuid4
 
 import pytest
 
-from recon_graphrag.extraction.types import (
+from recon_graphrag.models.graph import (
     ChunkRecord,
     DocumentRecord,
     EntityRecord,
@@ -32,7 +32,7 @@ from recon_graphrag.extraction.types import (
     RelationshipRecord,
 )
 from recon_graphrag.graphdb.base import GraphStore
-from recon_graphrag.pipelines.writer import CypherGraphWriter
+from recon_graphrag.graphdb.writer import CypherGraphWriter
 from tests.integration.factories import get_memgraph_store, get_neo4j_store
 from tests.integration.support import cleanup_graph, require_integration_env
 from tests.pipelines.test_writer_replacement import build_document

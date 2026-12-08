@@ -138,13 +138,12 @@ class LocalAnswerLLM:
         return LLMResponse(content="Alice directed Inception.")
 
 
-async def test_local_citation_reads_run_off_the_loop():
+async def test_local_mixed_context_reads_run_off_the_loop():
     store = BlockingStore()
     retriever = LocalSearchRetriever(
         cast(Any, store),
         cast(Any, LocalAnswerLLM()),
         cast(Any, FakeEmbedder()),
-        use_mixed_context=False,
     )
 
     result = await with_heartbeat(
@@ -155,25 +154,11 @@ async def test_local_citation_reads_run_off_the_loop():
         "vector_search",
         "keyword_search",
         "fetch_entity_context",
+        "execute_query",
+        "claims",
         "chunk_citations",
     )
     assert [citation.chunk_id for citation in result.citations] == ["chunk:1"]
-
-
-async def test_local_mixed_context_reads_run_off_the_loop():
-    store = BlockingStore()
-    retriever = LocalSearchRetriever(
-        cast(Any, store),
-        cast(Any, LocalAnswerLLM()),
-        cast(Any, FakeEmbedder()),
-        use_mixed_context=True,
-    )
-
-    result = await with_heartbeat(
-        retriever.search("Who directed Inception?", top_k=2, synthesize_response=False)
-    )
-
-    store.assert_offloaded("execute_query", "claims", "chunk_citations")
     assert result.context
 
 

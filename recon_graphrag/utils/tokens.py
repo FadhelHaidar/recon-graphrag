@@ -1,10 +1,4 @@
-"""Token counting and packing utilities.
-
-``ApproximateTokenCounter`` estimates tokens from a character-to-token ratio.
-``TiktokenTokenCounter`` counts tokens for a selected encoding. These counts
-need not match a provider's billing or full request token count.
-The project includes ``tiktoken`` as a required dependency.
-"""
+"""Token counting and greedy token-budget packing utilities."""
 
 from __future__ import annotations
 
@@ -18,20 +12,16 @@ class TokenCounter(Protocol):
     """Protocol for token counting and truncation."""
 
     def count(self, text: str) -> int:
-        """Return the number of tokens in ``text``."""
+        """Return the number of tokens in text."""
         ...
 
     def truncate(self, text: str, max_tokens: int) -> str:
-        """Return the longest prefix of ``text`` that fits in ``max_tokens``."""
+        """Return the longest prefix of text that fits in max_tokens."""
         ...
 
 
 class ApproximateTokenCounter:
-    """Estimate token counts from text length.
-
-    Use ``ceil(len(text) / ratio)`` for approximate budgets. For encoding-specific
-    counts, use a counter that matches the selected model's tokenizer.
-    """
+    """Estimate token counts from character length divided by a fixed ratio."""
 
     DEFAULT_RATIO = 4.0
 
@@ -42,24 +32,19 @@ class ApproximateTokenCounter:
         self._ratio = ratio
 
     def count(self, text: str) -> int:
-        if not text:
-            return 0
-        return math.ceil(len(text) / self._ratio)
+        return math.ceil(len(text) / self._ratio) if text else 0
 
     def truncate(self, text: str, max_tokens: int) -> str:
         if max_tokens < 0:
             raise ValueError("max_tokens must be >= 0")
-        if max_tokens == 0:
+        if max_tokens == 0 or not text:
             return ""
-        if not text:
-            return ""
-        max_chars = int(max_tokens * self._ratio)
-        return text[:max_chars]
+        return text[: int(max_tokens * self._ratio)]
 
 
 @dataclass(frozen=True)
 class PackItem:
-    """An already ordered item to include in a token budget."""
+    """Ordered item to include in a token budget."""
 
     id: str
     text: str
@@ -84,12 +69,7 @@ def pack_items(
     *,
     truncate_oversized: bool = False,
 ) -> PackResult:
-    """Greedily pack already ordered items into ``max_tokens``.
-
-    The caller owns ordering policy. This helper only applies stable greedy
-    inclusion and optionally truncates a single oversized item to fit remaining
-    budget.
-    """
+    """Greedily pack ordered items into max_tokens."""
     if max_tokens < 0:
         raise ValueError("max_tokens must be >= 0")
     counter = counter or ApproximateTokenCounter()
@@ -104,86 +84,62 @@ def pack_items(
             included.append(item)
             used_tokens += item_tokens
             continue
-
         remaining = max_tokens - used_tokens
         if truncate_oversized and remaining > 0:
-            truncated_text = counter.truncate(item.text, remaining)
-            if truncated_text:
-                truncated = PackItem(
-                    id=item.id,
-                    text=truncated_text,
-                    priority=item.priority,
-                )
-                included.append(truncated)
+            if truncated_text := counter.truncate(item.text, remaining):
+                included.append(PackItem(id=item.id, text=truncated_text, priority=item.priority))
                 used_tokens += counter.count(truncated_text)
                 truncated_item_ids.append(item.id)
                 continue
-
         excluded.append(item)
 
     return PackResult(
-        included=included,
-        excluded=excluded,
-        used_tokens=used_tokens,
-        max_tokens=max_tokens,
-        truncated_item_ids=truncated_item_ids,
+        included=included, excluded=excluded, used_tokens=used_tokens,
+        max_tokens=max_tokens, truncated_item_ids=truncated_item_ids,
     )
 
 
 class TiktokenTokenCounter:
-    """Exact token counter backed by ``tiktoken``."""
+    """Exact token counter backed by tiktoken."""
 
     def __init__(self, model: str = "cl100k_base"):
         try:
             import tiktoken
         except ImportError as exc:  # pragma: no cover - optional dependency
             raise ImportError(
-                "TiktokenTokenCounter requires the 'tiktoken' package. "
-                "Install it or use ApproximateTokenCounter."
+                "TiktokenTokenCounter requires 'tiktoken'. Install it or use ApproximateTokenCounter."
             ) from exc
         try:
             self._encoding = tiktoken.get_encoding(model)
         except Exception as exc:  # pragma: no cover - environment dependent
             raise ImportError(
-                "TiktokenTokenCounter could not load the requested tiktoken "
-                "encoding. Install/cache the encoding or use "
-                "ApproximateTokenCounter."
+                "TiktokenTokenCounter could not load the requested tiktoken encoding. "
+                "Install or cache it, or use ApproximateTokenCounter."
             ) from exc
 
     def count(self, text: str) -> int:
-        if not text:
-            return 0
-        return len(self._encoding.encode(text))
+        return len(self._encoding.encode(text)) if text else 0
 
     def truncate(self, text: str, max_tokens: int) -> str:
         if max_tokens < 0:
             raise ValueError("max_tokens must be >= 0")
-        if max_tokens == 0:
-            return ""
-        if not text:
+        if max_tokens == 0 or not text:
             return ""
         encoded = self._encoding.encode(text)
         if len(encoded) <= max_tokens:
             return text
-        # Token boundaries can bisect a UTF-8 codepoint. Decode only to locate
-        # an original-string boundary; never return a lossy decoded token slice.
-        prefix_bytes = self._encoding.decode_bytes(encoded[:max_tokens])
-        end = len(prefix_bytes.decode("utf-8", errors="ignore"))
-        end = min(end, len(text))
-        # A standalone substring can tokenize differently from the full text.
+        # Decode prefix bytes only to locate a UTF-8 codepoint boundary in original text.
+        end = min(len(self._encoding.decode_bytes(encoded[:max_tokens]).decode("utf-8", errors="ignore")), len(text))
         while end and self.count(text[:end]) > max_tokens:
             end -= 1
         return text[:end]
 
     def _token_boundaries(self, text: str) -> tuple[list[int], list[int]]:
-        """Index token and original codepoint boundaries in UTF-8 bytes."""
-        # Reject lone surrogates here so the chunker can use its generic path.
+        """Index token and codepoint byte offsets in UTF-8."""
         text.encode("utf-8")
         token_offsets = [0]
         for token in self.encode(text):
-            token_offsets.append(
-                token_offsets[-1] + len(self._encoding.decode_single_token_bytes(token))
-            )
+            token_offsets.append(token_offsets[-1] + len(self._encoding.decode_single_token_bytes(token)))
         char_offsets = [0]
         for char in text:
             char_offsets.append(char_offsets[-1] + len(char.encode("utf-8")))
@@ -196,11 +152,4 @@ class TiktokenTokenCounter:
         return self._encoding.decode(tokens)
 
 
-__all__ = [
-    "TokenCounter",
-    "ApproximateTokenCounter",
-    "PackItem",
-    "PackResult",
-    "TiktokenTokenCounter",
-    "pack_items",
-]
+__all__ = ["TokenCounter", "ApproximateTokenCounter", "PackItem", "PackResult", "TiktokenTokenCounter", "pack_items"]

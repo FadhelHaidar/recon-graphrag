@@ -5,7 +5,9 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Any, cast
 
-from recon_graphrag.communities.memgraph.detection import CommunityDetector
+from recon_graphrag.communities.memgraph.detection import (
+    MemgraphCommunityDetector as CommunityDetector,
+)
 from recon_graphrag.graphdb.base import GraphStore
 
 
@@ -270,7 +272,7 @@ def test_detection_returns_stats_and_the_invocation_generation_token():
     store = FakeGraphStore()
     detector = CommunityDetector(cast(GraphStore, store), graph_name="test-graph")
 
-    stats, token = detector._detect_with_generation()
+    stats, token = detector.detect_with_generation()
 
     assert stats[0]["community_id"] == "10"
     community_params = [
@@ -289,8 +291,8 @@ def test_two_detections_mint_distinct_generation_tokens():
     store = FakeGraphStore()
     detector = CommunityDetector(cast(GraphStore, store), graph_name="test-graph")
 
-    _, first = detector._detect_with_generation()
-    _, second = detector._detect_with_generation()
+    _, first = detector.detect_with_generation()
+    _, second = detector.detect_with_generation()
 
     assert first != second
 
@@ -488,7 +490,12 @@ def test_repeated_community_ids_keep_every_hierarchy_level():
     # MAGE order is coarsest→finest; repeated IDs stay in place.
     assert paths == {1: [1, 5, 5], 2: [1, 5]}
 
-    community_rows, membership_rows, parent_rows = detector._build_hierarchy_rows(paths)
+    community_rows, membership_rows, parent_edges = detector._build_hierarchy_rows(
+        paths,
+        entity_id_key="entity_id",
+        create_communities=True,
+        cap_levels=detector.max_levels,
+    )
 
     memberships: dict[int, dict[int, str]] = {}
     for row in membership_rows:
@@ -501,18 +508,8 @@ def test_repeated_community_ids_keep_every_hierarchy_level():
         (1, "5"),
         (2, "5"),
     ]
-    assert {
-        "child_id": "5",
-        "child_level": 2,
-        "parent_id": "5",
-        "parent_level": 1,
-    } in parent_rows
-    assert {
-        "child_id": "5",
-        "child_level": 1,
-        "parent_id": "1",
-        "parent_level": 0,
-    } in parent_rows
+    assert ("5", 2, "5", 1) in parent_edges
+    assert ("5", 1, "1", 0) in parent_edges
 
 
 def test_short_paths_align_with_level_zero_coarsest():
@@ -522,7 +519,10 @@ def test_short_paths_align_with_level_zero_coarsest():
     )
 
     community_rows, membership_rows, _ = detector._build_hierarchy_rows(
-        {1: [10], 2: [10, 52, 87]}
+        {1: [10], 2: [10, 52, 87]},
+        entity_id_key="entity_id",
+        create_communities=True,
+        cap_levels=detector.max_levels,
     )
 
     memberships: dict[int, dict[int, str]] = {}
@@ -544,8 +544,11 @@ def test_hierarchy_depth_is_capped_by_max_levels():
         max_levels=2,
     )
 
-    community_rows, membership_rows, parent_rows = detector._build_hierarchy_rows(
-        {1: [10, 52, 87]}
+    community_rows, membership_rows, parent_edges = detector._build_hierarchy_rows(
+        {1: [10, 52, 87]},
+        entity_id_key="entity_id",
+        create_communities=True,
+        cap_levels=detector.max_levels,
     )
 
     assert {(row["level"], row["community_id"]) for row in community_rows} == {
@@ -556,14 +559,7 @@ def test_hierarchy_depth_is_capped_by_max_levels():
         ("10", 0),
         ("52", 1),
     }
-    assert parent_rows == [
-        {
-            "child_id": "52",
-            "child_level": 1,
-            "parent_id": "10",
-            "parent_level": 0,
-        }
-    ]
+    assert parent_edges == {("52", 1, "10", 0)}
 
 
 def test_leiden_query_uses_directed_match_and_deduplicated_nodes():
@@ -598,7 +594,12 @@ def test_colon_graph_names_keep_community_uids_distinct():
         max_levels=1,
     )
 
-    community_rows, _, _ = detector._build_hierarchy_rows({1: [7]})
+    community_rows, _, _ = detector._build_hierarchy_rows(
+        {1: [7]},
+        entity_id_key="entity_id",
+        create_communities=True,
+        cap_levels=detector.max_levels,
+    )
     uid = community_rows[0]["uid"]
 
     # The length prefix makes the graph name unambiguous to parse.
@@ -611,5 +612,10 @@ def test_colon_graph_names_keep_community_uids_distinct():
         graph_name="graph",
         max_levels=1,
     )
-    other_rows, _, _ = other_detector._build_hierarchy_rows({1: [7]})
+    other_rows, _, _ = other_detector._build_hierarchy_rows(
+        {1: [7]},
+        entity_id_key="entity_id",
+        create_communities=True,
+        cap_levels=other_detector.max_levels,
+    )
     assert other_rows[0]["uid"] != uid

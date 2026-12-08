@@ -66,6 +66,8 @@ def test_prompt_includes_labels_and_patterns():
     assert "Return valid JSON only" in prompt
     assert 'numeric "weight" property' in prompt
     assert '"weight": 1.0' in prompt
+    assert 'concise "description" property' in prompt
+    assert '"description": "Concise description supported by the text."' in prompt
 
 
 def test_claim_prompt_includes_entity_ids():
@@ -112,7 +114,7 @@ def test_entity_summary_prompt_without_attributes_unchanged():
 
 
 def test_summarizer_filters_bookkeeping_properties():
-    from recon_graphrag.extraction.description_summarizer import DescriptionSummarizer
+    from recon_graphrag.pipelines.summarizer import DescriptionSummarizer
 
     summarizer = DescriptionSummarizer.__new__(DescriptionSummarizer)
     props = summarizer._context_properties(

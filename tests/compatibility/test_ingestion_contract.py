@@ -18,7 +18,7 @@ from recon_graphrag import (
     RowRelationship,
     TextColumn,
 )
-from recon_graphrag.extraction.types import GraphDocument
+from recon_graphrag.models.graph import GraphDocument
 from recon_graphrag.utils.tokens import TokenCounter
 from tests.pipelines.test_graph_builder import FakeGraphStore
 
@@ -71,7 +71,7 @@ class RecordingWriter:
 
 
 class SynchronousStore(FakeGraphStore):
-    """No GraphStore inheritance or new capabilities needed by old callers."""
+    """Minimal duck-typed store without explicit GraphStore inheritance."""
 
     def __init__(self):
         super().__init__()
@@ -79,10 +79,7 @@ class SynchronousStore(FakeGraphStore):
         self.validation_calls = 0
         self.validation = {**super().validate_graph_build(), "extension_count": 7}
 
-    def write_graph_document(self, graph_document):
-        return self.writer.write_graph_document(graph_document)
-
-    def validate_graph_build(self):
+    def validate_graph_build(self, graph_name=None):
         self.validation_calls += 1
         return self.validation
 
@@ -130,10 +127,12 @@ def assert_result(result, store, writer, index, source, chunks, *, llm_rows=None
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("keyword_call", [False, True], ids=["positional", "keyword"])
-@pytest.mark.parametrize("injected_writer", [False, True], ids=["store-writes", "writer-writes"])
+@pytest.mark.parametrize("injected_writer", [False, True], ids=["default-writer", "injected-writer"])
 async def test_text_documents_rows_preserve_results_and_writer_dispatch(schema, keyword_call, injected_writer):
+    from recon_graphrag.graphdb.writer import CypherGraphWriter
+
     store = SynchronousStore()
-    writer = RecordingWriter() if injected_writer else store.writer
+    writer = RecordingWriter() if injected_writer else None
     # The deliberate partial fake locks runtime duck-typing, not protocol conformance.
     legacy_store = cast(Any, store)
     llm = cast(Any, ExtractionLLM())
@@ -145,12 +144,15 @@ async def test_text_documents_rows_preserve_results_and_writer_dispatch(schema, 
     if keyword_call:
         pipeline = GraphBuilderPipeline(
             graph_store=legacy_store, llm=llm, embedder=unused_embedder,
-            graph_name="compat-graph", graph_writer=writer if injected_writer else None, **options,
+            graph_name="compat-graph", graph_writer=writer, **options,
         )
     else:
         pipeline = GraphBuilderPipeline(
-            legacy_store, llm, unused_embedder, "compat-graph", writer if injected_writer else None, **options,
+            legacy_store, llm, unused_embedder, "compat-graph", writer, **options,
         )
+    if not injected_writer:
+        assert isinstance(pipeline.graph_writer, CypherGraphWriter)
+        assert pipeline.graph_writer.graph_store is legacy_store
     counter = CharacterCounter()
     assert isinstance(counter, TokenCounter)
     chunking: dict[str, Any] = {
@@ -169,13 +171,23 @@ async def test_text_documents_rows_preserve_results_and_writer_dispatch(schema, 
             {"text": "Alice made a movie.", "metadata": {"source": "Document"}},
             {"pages": ["Page one", "Page two", "Page three"], "metadata": {"source": "Pages"}},
         ], **chunking)
-    assert_result(text_result, store, writer, 0, "Text", 1)
-    assert len(documents) == 2
-    assert_result(documents[0], store, writer, 1, "Document", 1)
-    assert_result(documents[1], store, writer, 2, "Pages", 2)
-    assert [chunk.id for chunk in writer.documents[0].chunks] == [
-        f"{_hashed_doc_id('Text')}:chunk:0",
-    ]
+    if writer is not None:
+        assert_result(text_result, store, writer, 0, "Text", 1)
+        assert len(documents) == 2
+        assert_result(documents[0], store, writer, 1, "Document", 1)
+        assert_result(documents[1], store, writer, 2, "Pages", 2)
+        assert [chunk.id for chunk in writer.documents[0].chunks] == [
+            f"{_hashed_doc_id('Text')}:chunk:0",
+        ]
+    else:
+        for res, src, chunks in ((text_result, "Text", 1), (documents[0], "Document", 1), (documents[1], "Pages", 2)):
+            assert res["extraction"]["document_id"] == _hashed_doc_id(src)
+            assert res["extraction"]["chunks"] == chunks
+            assert res["validation"] is store.validation
+            assert set(res["extraction"]["write_stats"]) == {
+                "documents", "chunks", "entities", "relationships", "evidence_links", "claims",
+            }
+        assert any("UNWIND $documents AS row" in q for q in store.queries)
     assert counter.count_calls and counter.truncate_calls
 
     mapping = RowMapping(
@@ -187,11 +199,14 @@ async def test_text_documents_rows_preserve_results_and_writer_dispatch(schema, 
         row_result = await pipeline.build_from_rows(rows=rows, mapping=mapping, metadata={"source": "Rows"})
     else:
         row_result = await pipeline.build_from_rows(rows, mapping, {"source": "Rows"})
-    assert_result(row_result, store, writer, 3, "Rows", 1, llm_rows=0)
-    assert store.validation_calls == 3  # once per text, document batch, and rows
-    assert len(writer.documents) == 4
-    if injected_writer:
+    if writer is not None:
+        assert_result(row_result, store, writer, 3, "Rows", 1, llm_rows=0)
+        assert len(writer.documents) == 4
         assert store.writer.documents == []
+    else:
+        assert row_result["extraction"]["document_id"] == _hashed_doc_id("Rows")
+        assert row_result["extraction"]["llm_rows"] == 0
+    assert store.validation_calls == 3  # once per text, document batch, and rows
 
 
 @pytest.mark.asyncio
@@ -199,7 +214,7 @@ async def test_row_text_extension_without_finalize_preserves_result_shape(schema
     store = SynchronousStore()
     pipeline = GraphBuilderPipeline(
         cast(Any, store), cast(Any, ExtractionLLM()), cast(Any, object()),
-        "compat-graph", track_token_usage=False,
+        "compat-graph", store.writer, track_token_usage=False,
     )
     mapping = RowMapping(
         [ColumnEntity("Person", "person")],
@@ -247,7 +262,7 @@ async def test_ingestion_default_tracking_preserves_complete_usage_shape(schema,
     # Omit track_token_usage: characterize the public default, not an opt-in.
     pipeline = GraphBuilderPipeline(
         cast(Any, store), cast(Any, ExtractionLLM()), cast(Any, object()), "compat-graph",
-        perform_entity_resolution=False, embed_entities=False, summarize_descriptions=False,
+        graph_writer=store.writer, perform_entity_resolution=False, embed_entities=False, summarize_descriptions=False,
     )
     chunking = {
         "schema": schema, "max_gleanings": 0, "token_counter": CharacterCounter(),

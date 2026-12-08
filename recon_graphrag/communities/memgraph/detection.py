@@ -1,79 +1,36 @@
-"""Community detection for the Memgraph backend using MAGE Leiden.
-
-MAGE provides `leiden_community_detection.get_subgraph()`, which runs server-side
-and returns community memberships per node. This module maps them to the same
-Community/IN_COMMUNITY/PARENT_COMMUNITY structure used by the Neo4j backend.
-
-Note: in practice MAGE returns a single community level per node (verified
-against `memgraph/memgraph-mage` across several `gamma` values), so hierarchies
-and `PARENT_COMMUNITY` edges only appear on Memgraph if a future MAGE release
-reports intermediate levels. `max_levels` caps the written depth on Memgraph and
-selects the Leiden depth on Neo4j.
-
-Note: MAGE's Leiden implementation is non-deterministic and does not expose a
-random seed parameter. `random_seed` is accepted for API symmetry with the Neo4j
-backend but is not forwarded to the algorithm.
-"""
+"""Memgraph MAGE Leiden community detection for the entity knowledge graph."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from recon_graphrag.communities._detection_base import _BaseCommunityDetector
+from recon_graphrag.communities.detection import BaseCommunityDetector
 from recon_graphrag.graphdb._community_publication import (
     new_community_generation_token,
     replace_community_hierarchy,
     verify_memgraph_community_generation_constraint,
 )
-from recon_graphrag.graphdb._provenance import build_uid
 from recon_graphrag.graphdb.cypher import escape_cypher_identifier
 from recon_graphrag.graphdb.store_base import QueryExecutor
 
 
-class CommunityDetector(_BaseCommunityDetector):
-    """Run MAGE Leiden community detection on the entity graph in Memgraph.
+class MemgraphCommunityDetector(BaseCommunityDetector):
+    """Run MAGE Leiden community detection on the entity graph in Memgraph."""
 
-    Detection requires the ``CommunityGeneration`` uniqueness constraint that
-    ``create_indexes()`` creates. Detection fails closed without that exact
-    constraint.
-
-    random_seed is accepted for API symmetry with the Neo4j backend but is not
-    used by MAGE, whose Leiden implementation does not expose a seed parameter.
-
-    Steps:
-    1. Run MAGE leiden_community_detection.get_subgraph() on the entity
-       subgraph. `tolerance` is mapped to MAGE's `resolution_parameter`
-       because MAGE does not expose a separate tolerance parameter.
-    2. Normalize the returned community paths and build every community,
-       membership, and parent row.
-    3. In one transaction: publish this invocation's generation token,
-       replace existing communities for this graph_name, create Community
-       nodes and IN_COMMUNITY relationships with that token, then build the
-       PARENT_COMMUNITY hierarchy between adjacent levels.
-    """
-
-    def _detect_with_generation(self) -> tuple[list[dict[str, Any]], str]:
-        """Run detection and return its stats with this invocation's token.
-
-        The token is minted for this invocation and never read back from the
-        graph. A failed detection returns no token and advances no generation.
-        """
+    def detect_with_generation(self) -> tuple[list[dict[str, Any]], str]:
+        """Run detection and return stats plus this invocation's generation token."""
         token = new_community_generation_token()
         leiden_results = self._run_leiden()
         if not leiden_results:
             raise RuntimeError("Leiden returned no community assignments.")
-
         paths = self._normalize_paths(leiden_results)
         if not paths:
             raise RuntimeError("Leiden returned no community assignments.")
-
-        stats = self._write_community_hierarchy(paths, token)
-        return stats, token
+        return self._write_community_hierarchy(paths, token), token
 
     def _get_valid_relationship_types(self) -> list[str]:
         self._require_entity_nodes()
         valid_types = self._existing_relationship_types()
-
         entity_label = escape_cypher_identifier(self.entity_label)
         rel_count = self.graph_store.execute_query(
             f"""
@@ -89,37 +46,13 @@ class CommunityDetector(_BaseCommunityDetector):
                 "Memgraph community projection has zero relationships. "
                 "Community detection needs entity-to-entity relationships."
             )
-
         return valid_types
 
     def _run_leiden(self) -> list[dict[str, Any]]:
         valid_types = self._get_valid_relationship_types()
-
-        # MAGE leiden_community_detection.get_subgraph scopes the algorithm to the
-        # selected entity subgraph. The procedure accepts optional arguments
-        # positionally after the two required subgraph arguments. The order is:
-        # weight, gamma, theta, resolution_parameter, max_iterations.
-        #
-        # gamma is the resolution/granularity knob (higher -> more, smaller
-        # communities); self.gamma feeds it, matching the Neo4j backend's gamma
-        # so both resolve at the same granularity. MAGE's `resolution_parameter`
-        # is misleadingly named: it's the minimum modularity change when merging
-        # (a convergence threshold), so self.tolerance correctly maps there.
-        #
-        # There is no random seed parameter exposed by MAGE; self.random_seed is
-        # kept for API symmetry with the Neo4j backend but is not forwarded.
-        weight_property = self.relationship_weight_property or "weight"
-        params: dict[str, Any] = {
-            "graph_name": self.graph_name,
-            "weight_property": weight_property,
-            "gamma": self.gamma,
-            "theta": self.theta,
-            "tolerance": self.tolerance,
-            "relationship_types": valid_types,
-        }
-
+        entity_label = escape_cypher_identifier(self.entity_label)
         query = f"""
-        MATCH (source:{escape_cypher_identifier(self.entity_label)} {{graph_name: $graph_name}})-[r]->(target:{escape_cypher_identifier(self.entity_label)} {{graph_name: $graph_name}})
+        MATCH (source:{entity_label} {{graph_name: $graph_name}})-[r]->(target:{entity_label} {{graph_name: $graph_name}})
         WHERE r.graph_name = $graph_name
           AND type(r) IN $relationship_types
         WITH COLLECT(DISTINCT source) + COLLECT(DISTINCT target) AS candidates,
@@ -139,48 +72,50 @@ class CommunityDetector(_BaseCommunityDetector):
         RETURN id(node) AS entity_id, community_id, communities
         ORDER BY entity_id
         """
-        return self.graph_store.execute_query(query, params)
+        return self.graph_store.execute_query(
+            query,
+            {
+                "graph_name": self.graph_name,
+                "weight_property": self.relationship_weight_property or "weight",
+                "gamma": self.gamma,
+                "theta": self.theta,
+                "tolerance": self.tolerance,
+                "relationship_types": valid_types,
+            },
+        )
 
     @staticmethod
     def _normalize_paths(leiden_results: list[dict[str, Any]]) -> dict[int, list[int]]:
-        """Return entity_id -> community path in coarsest→finest order.
-
-        MAGE already reports communities coarsest→finest, so index 0 is level 0
-        (coarsest). Repeated community IDs stay in the path. Collapsing them
-        would shorten some entities' paths and shift their level indices.
-        """
+        """Return entity_id -> community path in coarsest-to-finest order."""
         paths: dict[int, list[int]] = {}
         for row in leiden_results:
             entity_id = row.get("entity_id")
             final_id = row.get("community_id")
-            hierarchy = row.get("communities") or []
-
             if entity_id is None or final_id is None:
                 continue
-
-            path = [int(x) for x in hierarchy]
+            path = [int(x) for x in (row.get("communities") or [])]
             final_id_int = int(final_id)
             if not path or path[-1] != final_id_int:
                 path.append(final_id_int)
-
             paths[entity_id] = path
         return paths
 
     def _write_community_hierarchy(
         self, paths: dict[int, list[int]], token: str
     ) -> list[dict[str, Any]]:
-        community_rows, membership_rows, parent_rows = self._build_hierarchy_rows(paths)
+        community_rows, membership_rows, parent_edges = self._build_hierarchy_rows(
+            paths,
+            entity_id_key="entity_id",
+            create_communities=True,
+            cap_levels=self.max_levels,
+        )
         return replace_community_hierarchy(
             self.graph_store,
             graph_name=self.graph_name,
             token=token,
             verify_constraint=verify_memgraph_community_generation_constraint,
             write_hierarchy=lambda executor, generation: self._replace_community_rows(
-                executor,
-                community_rows,
-                membership_rows,
-                parent_rows,
-                generation,
+                executor, community_rows, membership_rows, parent_edges, generation
             ),
             read_stats=self._get_community_stats,
         )
@@ -190,21 +125,16 @@ class CommunityDetector(_BaseCommunityDetector):
         executor: QueryExecutor,
         community_rows: list[dict[str, Any]],
         membership_rows: list[dict[str, Any]],
-        parent_rows: list[dict[str, Any]],
+        parent_edges: set[tuple[str, int, str, int]],
         generation: str,
     ) -> None:
         community_label = escape_cypher_identifier(self.community_label)
         entity_label = escape_cypher_identifier(self.entity_label)
-
         self._cleanup_communities(executor)
         executor.execute_query(
             f"""
             UNWIND $rows AS row
-            MERGE (c:{community_label} {{
-                graph_name: row.graph_name,
-                level: row.level,
-                id: row.community_id
-            }})
+            MERGE (c:{community_label} {{graph_name: row.graph_name, level: row.level, id: row.community_id}})
             ON CREATE SET c.created = timestamp(), c.uid = row.uid
             SET c.updated = timestamp(), c.uid = row.uid, c.generation = $generation
             """,
@@ -215,127 +145,10 @@ class CommunityDetector(_BaseCommunityDetector):
             UNWIND $rows AS row
             MATCH (e:{entity_label})
             WHERE id(e) = row.entity_id
-            MATCH (c:{community_label} {{
-                graph_name: $graph_name,
-                level: row.level,
-                id: row.community_id
-            }})
+            MATCH (c:{community_label} {{graph_name: $graph_name, level: row.level, id: row.community_id}})
             MERGE (e)-[rel:IN_COMMUNITY]->(c)
             ON CREATE SET rel.created = timestamp()
             """,
             {"rows": membership_rows, "graph_name": self.graph_name},
         )
-        if parent_rows:
-            executor.execute_query(
-                f"""
-                UNWIND $rows AS row
-                MATCH (child:{community_label} {{
-                    graph_name: $graph_name,
-                    id: row.child_id,
-                    level: row.child_level
-                }})
-                MATCH (parent:{community_label} {{
-                    graph_name: $graph_name,
-                    id: row.parent_id,
-                    level: row.parent_level
-                }})
-                MERGE (child)-[rel:PARENT_COMMUNITY]->(parent)
-                ON CREATE SET rel.created = timestamp()
-                """,
-                {"rows": parent_rows, "graph_name": self.graph_name},
-            )
-
-    def _build_hierarchy_rows(
-        self, paths: dict[int, list[int]]
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-        """Build and validate every row before any write happens.
-
-        Paths arrive coarsest→finest, so ``path[index]`` is level ``index``.
-        Level 0 is always the coarsest community and the deepest written level
-        is ``min(len(path), max_levels) - 1``.
-        """
-        if not paths:
-            raise RuntimeError("No community paths to write.")
-
-        # Cap the hierarchy depth at max_levels.
-        levels_to_write = min(max(len(p) for p in paths.values()), self.max_levels)
-
-        # Create Community nodes for each path index.
-        community_rows = []
-        for level in range(levels_to_write):
-            level_communities = set()
-            for path in paths.values():
-                if level < len(path):
-                    level_communities.add(path[level])
-            for community_id in sorted(level_communities):
-                community_rows.append({
-                    "community_id": str(community_id),
-                    "level": level,
-                    "graph_name": self.graph_name,
-                    "uid": build_uid(self.graph_name, f"{level}:{community_id}"),
-                })
-
-        # Sort for deterministic MERGE order.
-        community_rows.sort(key=lambda r: (r["level"], r["community_id"]))
-
-        # Create IN_COMMUNITY relationships.
-        membership_rows = []
-        for entity_id, path in sorted(paths.items()):
-            for level in range(min(len(path), levels_to_write)):
-                membership_rows.append({
-                    "entity_id": entity_id,
-                    "community_id": str(path[level]),
-                    "level": level,
-                })
-
-        # PARENT_COMMUNITY points from child (finer, level = index + 1) to
-        # parent (coarser, level = index).
-        parent_edges: set[tuple[str, int, str, int]] = set()
-        for path in paths.values():
-            for index in range(min(len(path), levels_to_write) - 1):
-                child_id = str(path[index + 1])
-                child_level = index + 1
-                parent_id = str(path[index])
-                parent_level = index
-                parent_edges.add((child_id, child_level, parent_id, parent_level))
-
-        if parent_edges:
-            parent_rows = [
-                {
-                    "child_id": child_id,
-                    "child_level": child_level,
-                    "parent_id": parent_id,
-                    "parent_level": parent_level,
-                }
-                for child_id, child_level, parent_id, parent_level in sorted(parent_edges)
-            ]
-        else:
-            parent_rows = []
-
-        for entity_id, path in paths.items():
-            if not path or any(community_id is None for community_id in path):
-                raise RuntimeError(
-                    "Leiden returned a malformed community path for entity "
-                    f"{entity_id!r}; existing communities were left untouched."
-                )
-
-        return community_rows, membership_rows, parent_rows
-
-    def _get_community_stats(self, executor=None) -> list[dict[str, Any]]:
-        entity_label = escape_cypher_identifier(self.entity_label)
-        community_label = escape_cypher_identifier(self.community_label)
-        query = f"""
-        MATCH (c:{community_label} {{graph_name: $graph_name}})
-        OPTIONAL MATCH (c)<-[:IN_COMMUNITY]-(e:{entity_label})
-        WITH c, count(DISTINCT e) AS entity_count
-        OPTIONAL MATCH (c)<-[:PARENT_COMMUNITY]-(child:{community_label})
-        WITH c, entity_count, count(DISTINCT child) AS child_community_count
-        RETURN c.id AS community_id,
-               c.level AS level,
-               entity_count,
-               child_community_count
-        ORDER BY c.level, entity_count DESC, community_id
-        """
-        return (executor or self.graph_store).execute_query(
-            query, {"graph_name": self.graph_name}
-        )
+        self._write_parent_community_edges(parent_edges, executor)

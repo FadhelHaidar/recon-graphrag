@@ -8,11 +8,14 @@ import pytest
 
 from recon_graphrag.extraction.assembler import GraphDocumentAssembler
 from recon_graphrag.extraction.chunking import TextChunk
-from recon_graphrag.extraction.description_summarizer import (
+from recon_graphrag.pipelines.summarizer import (
     DescriptionSummarizationError,
     DescriptionSummarizer,
 )
-from recon_graphrag.extraction.types import ExtractedNode, GraphExtraction
+from recon_graphrag.extraction.types import (
+    ExtractedNode,
+    GraphExtraction,
+)
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.utils.tokens import ApproximateTokenCounter
 from tests.extraction.test_description_summarizer import SummaryStore
@@ -119,7 +122,7 @@ def test_partition_keeps_every_unicode_character(original):
 async def test_invalid_batch_output_is_not_persisted_as_success(content, finish_reason, message, monkeypatch):
     store = SummaryStore()
     llm = MagicMock(ainvoke=AsyncMock(return_value=MagicMock(content=content, finish_reason=finish_reason)))
-    monkeypatch.setattr("recon_graphrag.extraction.description_summarizer.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr("recon_graphrag.pipelines.summarizer.asyncio.sleep", AsyncMock())
     summarizer = DescriptionSummarizer(llm, cast(GraphStore, store), "g", token_counter=ApproximateTokenCounter(ratio=1),
                                       summary_token_budget=700, summary_output_tokens=64)
     with pytest.raises(DescriptionSummarizationError, match=message):

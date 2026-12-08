@@ -194,8 +194,7 @@ def make_retriever(db_latency, llm_latency, embed_latency, repair):
         finally:
             _phase.reset(phase_token)
     retriever._invoke_llm = invoke
-    for name in ("_build_action_mixed_context", "_format_primer_reports",
-                 "_action_graph_evidence", "_reduction_graph_evidence", "_parse_json_strict"):
+    for name in ("_build_action_mixed_context", "_action_graph_evidence", "_reduction_graph_evidence"):
         setattr(retriever, name, timed(getattr(retriever, name), name))
     return retriever
 

@@ -54,7 +54,7 @@ class FakeGraphStore:
             "evidence_links": len(graph_document.evidence_links),
         }
 
-    def backfill_descriptions(self):
+    def backfill_descriptions(self, graph_name=None):
         pass
 
     def get_entities_needing_summary(self, graph_name, limit=500):
@@ -92,7 +92,7 @@ class FakeGraphStore:
     def upsert_vectors(self, node_ids, embedding_property, vectors, **kwargs):
         pass
 
-    def validate_graph_build(self):
+    def validate_graph_build(self, graph_name=None):
         return {}
 
     def create_indexes(self, config=None, embedding_dim=1536):
@@ -193,8 +193,10 @@ async def test_real_llm_extracts_entities_structurally():
     llm = get_llm(provider)
 
     try:
+        store = FakeGraphStore()
         pipeline = GraphBuilderPipeline(
-            graph_store=FakeGraphStore(),
+            graph_store=store,
+            graph_writer=store,
             llm=llm,
             embedder=MagicMock(),
             perform_entity_resolution=False,

@@ -308,8 +308,7 @@ async def test_bounded_rating_workers_limits_and_separate_usage():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("strategy", ["batch", "scored_points"])
-async def test_mixed_level_provenance_both_strategies(strategy, monkeypatch):
+async def test_mixed_level_provenance_both_strategies(monkeypatch):
     from recon_graphrag.retrieval.search_global import GraphEvidenceBuilder
 
     expanded = []
@@ -320,15 +319,14 @@ async def test_mixed_level_provenance_both_strategies(strategy, monkeypatch):
     monkeypatch.setattr(GraphEvidenceBuilder, "expand_communities", expand)
     root, child, survivor = report("same"), report("same", 1), report("survivor")
     store = FakeGraphStore([root, child, survivor], {("same", 0): [child]})
-    result = await retriever(store, map_strategy=strategy).search("q", synthesize_response=False, include_graph_evidence=True)
+    result = await retriever(store).search("q", synthesize_response=False, include_graph_evidence=True)
     assert result.answer == "" and result.context
     assert sorted(store.reference_calls) == [(0, ["survivor"]), (1, ["same"])]
     assert {(k["community_id"], k["level"]) for k in expanded} == keys(result)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("strategy", ["batch", "scored_points"])
-async def test_repeated_ids_at_different_selected_levels_are_disambiguated(monkeypatch, strategy):
+async def test_repeated_ids_at_different_selected_levels_are_disambiguated(monkeypatch):
     from recon_graphrag.retrieval.search_global import GraphEvidenceBuilder
 
     expanded = []
@@ -340,7 +338,7 @@ async def test_repeated_ids_at_different_selected_levels_are_disambiguated(monke
     a, b, c = report("same"), report("branch"), report("same", 1)
     store = FakeGraphStore([a, b, c], {("branch", 0): [c]})
     llm = FakeLLM()
-    result = await retriever(store, llm, map_strategy=strategy).search("q", synthesize_response=False, include_graph_evidence=True)
+    result = await retriever(store, llm).search("q", synthesize_response=False, include_graph_evidence=True)
     assert keys(result) == {("same", 0), ("same", 1)}
     assert sorted(store.reference_calls) == [(0, ["same"]), (1, ["same"])]
     assert {k["level"] for k in expanded} == {0, 1}

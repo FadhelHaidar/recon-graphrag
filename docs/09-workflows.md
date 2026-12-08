@@ -19,7 +19,8 @@ Reach for these primitives when you want to:
 
 ## Core data types
 
-All database-neutral types live in [`recon_graphrag.extraction.types`](../recon_graphrag/extraction/types.py).
+Extraction types (`ExtractedNode`, `ExtractedRelationship`, `GraphExtraction`) live in [`recon_graphrag.extraction.types`](../recon_graphrag/extraction/types.py).
+Persisted graph models (`DocumentRecord`, `ChunkRecord`, `EntityRecord`, `RelationshipRecord`, `EvidenceLink`, `GraphDocument`) live in [`recon_graphrag.models.graph`](../recon_graphrag/models/graph.py).
 
 | Type | Purpose |
 | ---- | ------- |
@@ -264,10 +265,10 @@ page_chunks = window_builder.build_windows(
 
 ## GraphStore / GraphWriter
 
-[`recon_graphrag.graphdb.base`](../recon_graphrag/graphdb/base.py) defines two protocols:
+[`recon_graphrag.graphdb.base`](../recon_graphrag/graphdb/base.py) defines `GraphStore` and `GraphWriter`:
 
-- `GraphStore` — the full database abstraction used by pipelines and retrievers.
-- `GraphWriter` — the minimal write-only contract (`write_graph_document`).
+- `GraphStore` — composed database protocol (`QueryStore`, `IndexStore`, `VectorStore`, `SummaryStore`, `CommunityStore`, `GraphReadStore`).
+- `GraphWriter` — minimal write-only contract (`write_graph_document`).
 
 `GraphBuilderPipeline` accepts a `graph_writer` parameter that only needs to
 satisfy `GraphWriter`. Use this when you want to intercept the assembled
@@ -281,7 +282,7 @@ entities, relationships, and evidence links. Save it with
 database ingestion.
 
 ```python
-from recon_graphrag.extraction.artifacts import save_graph_document_json
+from recon_graphrag import save_graph_document_json
 
 save_graph_document_json(graph_document, "artifacts/my_graph.json")
 ```
@@ -403,9 +404,12 @@ assembled `GraphDocument`, wrap the store with a small `GraphWriter`.
 ```python
 from pathlib import Path
 
-from recon_graphrag import GraphBuilderPipeline
-from recon_graphrag.extraction.artifacts import save_graph_document_json
-from recon_graphrag.extraction.types import GraphDocument
+from recon_graphrag import (
+    CypherGraphWriter,
+    GraphBuilderPipeline,
+    save_graph_document_json,
+)
+from recon_graphrag.models.graph import GraphDocument
 from recon_graphrag.graphdb.base import GraphWriter
 
 
@@ -430,7 +434,7 @@ pipeline = GraphBuilderPipeline(
     graph_store=store,
     llm=llm,
     embedder=embedder,
-    graph_writer=ArtifactSavingWriter(store, out_dir="artifacts"),
+    graph_writer=ArtifactSavingWriter(CypherGraphWriter(store), out_dir="artifacts"),
 )
 ```
 
@@ -514,11 +518,9 @@ Async SDK components call these synchronous methods on worker threads. A custom 
 
 ```python
 from recon_graphrag.graphdb.base import GraphStore
-from recon_graphrag.extraction.types import GraphDocument
 
 class InMemoryGraphStore(GraphStore):
-    def write_graph_document(self, graph_document: GraphDocument) -> dict[str, int]:
-        ...
+    backend_name = "in-memory"
 
     def execute_query(self, query: str, parameters: dict | None = None) -> list[dict]:
         ...
@@ -533,24 +535,24 @@ See [`recon_graphrag/graphdb/base.py`](../recon_graphrag/graphdb/base.py) for th
 ## Run entity resolution independently
 
 `GraphBuilderPipeline` calls entity resolution after writing extracted entities.
-You can also call these graph-store methods directly: `GraphStore.resolve_entities_exact()`,
-`GraphStore.resolve_entities_normalized()`, `GraphStore.resolve_entities_fuzzy()`,
-and `GraphStore.resolve_entities_hybrid()`. Use these when you have already loaded
-graph data and want to inspect or merge duplicate entities without running
-extraction again.
+You can also call `create_entity_resolver(store).resolve(...)` directly when graph
+data is already loaded and you want to merge duplicate entities without re-extracting.
 
 Start with a dry run:
 
 ```python
 import asyncio
 
+from recon_graphrag import create_entity_resolver
 from examples.config import get_neo4j_store
 
 
 async def main():
     store = get_neo4j_store()
+    resolver = create_entity_resolver(store)
 
-    result = await store.resolve_entities_normalized(
+    result = await resolver.resolve(
+        strategy="normalized",
         graph_name="entity-graph",
         dry_run=True,
     )
@@ -560,28 +562,30 @@ async def main():
 asyncio.run(main())
 ```
 
-Then run the same method without `dry_run` to apply merges:
+Then run `resolve()` with `dry_run=False` to apply merges:
 
 ```python
-result = await store.resolve_entities_normalized(
+result = await resolver.resolve(
+    strategy="normalized",
     graph_name="entity-graph",
     dry_run=False,
 )
 ```
 
-Supported methods:
+Supported strategies:
 
-| Method | Behavior |
+| `strategy` | Behavior |
 | ---- | ---- |
-| `resolve_entities_exact` | Merge entities with the same raw `resolve_property` value. |
-| `resolve_entities_normalized` | Merge case, punctuation, whitespace, and common organization-suffix variants. |
-| `resolve_entities_fuzzy` | Use string similarity to merge high-confidence matches and return lower-confidence review candidates. |
-| `resolve_entities_hybrid` | Combine normalized/fuzzy matching with optional aliases, embeddings, and LLM review. |
+| `"exact"` | Merge entities with the same raw `resolve_property` value. |
+| `"normalized"` | Merge case, punctuation, whitespace, and common organization-suffix variants. |
+| `"fuzzy"` | Use string similarity to merge high-confidence matches and return lower-confidence review candidates. |
+| `"hybrid"` | Combine normalized/fuzzy matching with optional aliases, embeddings, and LLM review. |
 
-For `resolve_entities_fuzzy`, pass fuzzy-specific thresholds:
+For `strategy="fuzzy"`, pass fuzzy-specific thresholds:
 
 ```python
-result = await store.resolve_entities_fuzzy(
+result = await resolver.resolve(
+    strategy="fuzzy",
     graph_name="entity-graph",
     dry_run=True,
     merge_threshold=95.0,
@@ -590,16 +594,19 @@ result = await store.resolve_entities_fuzzy(
 )
 ```
 
-For `resolve_entities_hybrid`, pass the extra signals you want to use:
+For `strategy="hybrid"`, pass the extra signals you want to use:
 
 ```python
+from recon_graphrag import create_entity_resolver
 from examples.config import get_embedder, get_llm, get_neo4j_store
 
 store = get_neo4j_store()
 embedder = get_embedder()
 llm = get_llm()
+resolver = create_entity_resolver(store)
 
-result = await store.resolve_entities_hybrid(
+result = await resolver.resolve(
+    strategy="hybrid",
     graph_name="entity-graph",
     dry_run=True,
     embedder=embedder,
@@ -620,7 +627,8 @@ readable keys, aliases, labels, and non-internal properties. You can narrow the
 extra properties sent to the LLM:
 
 ```python
-result = await store.resolve_entities_hybrid(
+result = await resolver.resolve(
+    strategy="hybrid",
     graph_name="entity-graph",
     dry_run=True,
     embedder=embedder,
@@ -636,7 +644,8 @@ Use conflict properties when same-name entities should stay separate if a
 domain key differs:
 
 ```python
-result = await store.resolve_entities_hybrid(
+result = await resolver.resolve(
+    strategy="hybrid",
     graph_name="entity-graph",
     dry_run=True,
     embedder=embedder,
@@ -659,7 +668,8 @@ candidates. To let hybrid resolution apply LLM-approved merges, opt in
 explicitly:
 
 ```python
-result = await store.resolve_entities_hybrid(
+result = await resolver.resolve(
+    strategy="hybrid",
     graph_name="entity-graph",
     embedder=embedder,
     llm=llm,
@@ -687,7 +697,7 @@ There are two deduplication moments in the graph-building flow:
 | Step | Where it happens | Scope |
 | ---- | ---- | ---- |
 | Assembly deduplication | `GraphDocumentAssembler` | In-memory, within the `GraphDocument` being assembled from one extraction run. It collapses repeated extracted entities and relationships before database write. |
-| Entity resolution | `GraphStore.resolve_entities_*` | Database-level, across persisted `__Entity__` nodes for a `graph_name`. This is the same resolver that `GraphBuilderPipeline` calls when `perform_entity_resolution=True`. |
+| Entity resolution | `BaseEntityResolver.resolve` | Database-level, across persisted `__Entity__` nodes for a `graph_name`. This is the same resolver that `GraphBuilderPipeline` calls when `perform_entity_resolution=True`. |
 
 So independent entity resolution is not a different algorithm from the
 GraphBuilderPipeline step. It is the same store-level resolver, called manually.
@@ -781,11 +791,10 @@ retriever = GlobalSearchRetriever(
 )
 result = await retriever.search("What are the main themes?", community_level="coarsest")
 
-# Opt-in: ranked evidence points instead of a map-reduce answer.
+# Opt-in: context-only scored points without a reduce call.
 point_retriever = GlobalSearchRetriever(
     graph_store=store,
     llm=llm,
-    map_strategy="scored_points",
 )
 point_result = await point_retriever.search(
     "What are the main themes?",
@@ -924,16 +933,19 @@ from recon_graphrag.retrieval.drift_types import DriftAction, DriftQueryState, D
 
 [`recon_graphrag.communities.pipeline.CommunityPipeline`](../recon_graphrag/communities/pipeline.py) is a convenience wrapper around two steps:
 
-1. `graph_store.detect_communities()` — run the Leiden algorithm.
+1. `create_community_detector(store, ...).detect()` — run the Leiden algorithm.
 2. `CommunitySummarizer` — generate a structured report per community.
 
 You can call these steps individually if you need more control:
 
 ```python
-from recon_graphrag.communities.summarization import CommunitySummarizer
+from recon_graphrag import CommunitySummarizer, create_community_detector
+
+detector = create_community_detector(store, graph_name="entity-graph")
+stats = detector.detect()
 
 summarizer = CommunitySummarizer(store, llm, graph_name="entity-graph")
-reports, stats = await summarizer.generate_all(level=0)
+reports, summary_stats = await summarizer.generate_all(level=0)
 ```
 
 ### Publication and report freshness
@@ -947,15 +959,15 @@ The SDK does not coordinate detection with graph building or entity resolution. 
 
 Communities become visible when the replacement transaction commits. Reports are later per-community writes. A successful report is visible immediately; a failed report stores a failure marker. A concurrent replacement rejects older report and vector writes from the pipeline and returns `status="degraded"` with `community_generation_changed`.
 
-A direct `CommunitySummarizer.generate_all()` call without a bound token captures one generation for each invocation. A reused summarizer captures the new generation on its next call. If an invocation cannot read exactly one generation, it writes no report. Same-generation concurrent direct summarizer writes are not ordered; run one direct pass at a time for the same community. A custom store without the guarded private operations keeps the public unguarded path and logs a warning. That path cannot reject stale work.
+A direct `CommunitySummarizer.generate_all()` call without a bound token captures one generation for each invocation. A reused summarizer captures the new generation on its next call. If an invocation cannot read exactly one generation, it writes no report. Same-generation concurrent direct summarizer writes are not ordered; run one direct pass at a time for the same community. `VectorStore` enforces certified generation checks on every report write.
 
 The managed report embedding pass refreshes missing, legacy, text-changed, and model-changed vectors. Each managed pass attempts each report key at most once; a later managed pass retries failures. A late vector or failure mark from an older text, generation, or revision is rejected. The report index dimension must match the embedder that creates the vectors. The model fingerprint is best effort: an endpoint or Azure deployment switch with an unchanged fingerprint does not trigger a refresh.
 
-The public select and upsert methods keep the original manual loop. The selector returns reports with no vector and no failure marker. The paired write sets the vector and clears the marker, so the loop ends. Use `CommunityReportEmbedder` for managed refresh and failure retries.
+`VectorStore.get_unembedded_community_reports()` and `VectorStore.upsert_community_report_vectors()` implement certified snapshot checks directly. Pass `exclude_keys` between pages in a manual loop to avoid repeating a failing report. Use `CommunityReportEmbedder` for managed refresh and failure retries.
 
 ### Destruction safety
 
-`detect_communities()` replaces the graph's communities all-or-nothing. It
+`create_community_detector(store, ...).detect()` replaces the graph's communities all-or-nothing. It
 computes the new hierarchy first, then advances the generation state record,
 deletes and writes `Community` nodes, `IN_COMMUNITY` memberships, and parent
 links inside a single transaction. If projection, the Leiden procedure, or any
@@ -1046,7 +1058,7 @@ reuse the same artifact across backends, or ingest it later.
 import hashlib
 from pathlib import Path
 
-from recon_graphrag.extraction.artifacts import save_graph_document_json
+from recon_graphrag import save_graph_document_json
 from recon_graphrag.extraction.assembler import GraphDocumentAssembler
 from recon_graphrag.extraction.chunking import TextChunker
 from recon_graphrag.extraction.extractor import LLMGraphExtractor
@@ -1127,7 +1139,7 @@ Also use it to track standalone components that do not wrap the LLM automaticall
 - `LLMGraphExtractor`
 - `DescriptionSummarizer`
 - `analyze_schema` and `aanalyze_schema`
-- `GraphStore.resolve_entities_hybrid(llm=...)`
+- `create_entity_resolver(store).resolve(strategy="hybrid", llm=...)`
 
  `track_usage()` is idempotent,
 so wrapping the LLM before passing it into a pipeline (e.g. to attach a custom

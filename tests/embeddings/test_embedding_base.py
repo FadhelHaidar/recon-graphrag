@@ -2,7 +2,10 @@
 
 import pytest
 
-from recon_graphrag.embeddings import BaseEmbedder, ModelParamsEmbedder
+from recon_graphrag.embeddings import (
+    BaseEmbedder,
+    ModelParamsEmbedder,
+)
 
 
 class FakeEmbedder:

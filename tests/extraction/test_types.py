@@ -1,14 +1,16 @@
 """Tests for database-neutral graph data types."""
 
 from recon_graphrag.extraction.types import (
+    ExtractedNode,
+    ExtractedRelationship,
+    GraphExtraction,
+)
+from recon_graphrag.models.graph import (
     ChunkRecord,
     DocumentRecord,
     EntityRecord,
     EvidenceLink,
-    ExtractedNode,
-    ExtractedRelationship,
     GraphDocument,
-    GraphExtraction,
     RelationshipRecord,
 )
 

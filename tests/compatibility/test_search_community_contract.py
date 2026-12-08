@@ -40,6 +40,8 @@ class SearchStore(FakeGraphStore):
         return []
 
     def execute_query(self, query, parameters=None):
+        if "FROM_CHUNK" in query and "Chunk" in query:
+            return [{"chunk_id": "chunk:1", "text": "Alice leads Acme Corp.", "linked_entities": ["a"]}]
         if "FROM_CHUNK" in query:
             return [{"chunk_id": "chunk:1"}]
         if "Community" in query and "report_text" in query and "IN_COMMUNITY" not in query:
@@ -47,19 +49,29 @@ class SearchStore(FakeGraphStore):
         return super().execute_query(query, parameters)
 
 
+class _GlobalCompatLLM:
+    def __init__(self, responses):
+        self._responses = responses
+        self._index = 0
+
+    async def ainvoke(self, prompt, **kwargs):
+        content = self._responses[min(self._index, len(self._responses) - 1)]
+        self._index += 1
+        return LLMResponse(content=content)
+
+
 async def search_result(mode, synthesize, tracked):
     # These old partial stores deliberately do not implement the full protocol.
     store = cast(Any, SearchStore())
     llm = cast(Any, FakeLLM())
     embedder = cast(Any, FakeEmbedder())
-    if mode.startswith("local"):
+    if mode == "local":
         retriever = LocalSearchRetriever(
-            store, llm, embedder, use_mixed_context=mode == "local-mixed",
-            track_token_usage=tracked,
+            store, llm, embedder, track_token_usage=tracked,
         )
     elif mode == "global":
-        llm = cast(Any, FakeLLM([json.dumps({
-            "answer": "A useful answer", "helpfulness": 80, "report_ids": ["report:c0:0"],
+        llm = cast(Any, _GlobalCompatLLM([json.dumps({
+            "points": [{"description": "A useful answer", "score": 80, "report_ids": ["report:c0:0"]}],
         }), "A final answer"]))
         retriever = GlobalSearchRetriever(graph_store=store, llm=llm, track_token_usage=tracked)
     else:
@@ -77,13 +89,13 @@ async def search_result(mode, synthesize, tracked):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["local", "local-mixed", "global", "drift"])
+@pytest.mark.parametrize("mode", ["local", "global", "drift"])
 @pytest.mark.parametrize("synthesize", [False, True], ids=["context-only", "synthesized"])
 @pytest.mark.parametrize("tracked", [False, True], ids=["untracked", "usage-tracked"])
 async def test_search_result_shapes(mode, synthesize, tracked):
     result = await search_result(mode, synthesize, tracked)
     assert isinstance(result, SearchResult)
-    assert result.mode == ("local" if mode.startswith("local") else mode)
+    assert result.mode == mode
     assert result.query == "Who leads Acme?"
     assert bool(result.answer) is synthesize
     assert result.context
@@ -103,14 +115,30 @@ class CommunityStore(FakeGraphStoreWithCommunities):
                           {"id": "c1", "level": 1, "entity_count": 2}])
         self.embedded = []
 
-    def get_unembedded_community_reports(self, graph_name, limit):
-        return [{"id": report[1], "level": report[2], "report_text": report[3]}
-                for report in self.reports if report[1] not in self.embedded]
+    def get_unembedded_community_reports(
+        self, graph_name, limit=500, *, model_fingerprint=None, exclude_keys=None, expected_generation=None
+    ):
+        excluded = {(k["id"], k["level"]) for k in (exclude_keys or ())}
+        return [
+            {"id": report[1], "level": report[2], "report_text": report[3]}
+            for report in self.reports
+            if report[1] not in self.embedded and (report[1], report[2]) not in excluded
+        ][:limit]
 
-    def upsert_community_report_vectors(self, ids, embeddings, graph_name, levels):
+    def upsert_community_report_vectors(self, graph_name, rows, *, model_fingerprint=None):
         assert graph_name == "compat-graph"
-        assert len(ids) == len(embeddings) == len(levels) == 2
+        assert len(rows) == 2
+        ids = [row["id"] for row in rows]
         self.embedded.extend(ids)
+        return len(rows)
+
+
+class _CompatDetector:
+    def __init__(self, store):
+        self.store = store
+
+    def detect_with_generation(self):
+        return self.store._communities, None
 
 
 class ReportLLM:
@@ -133,6 +161,7 @@ async def test_community_build_result_shape(tracked):
         cast(Any, store), cast(Any, ReportLLM()), ["WORKS_AT"],
         graph_name="compat-graph", token_counter=counter,
         embedder=cast(Any, FakeEmbedder()), track_token_usage=tracked,
+        community_detector=cast(Any, _CompatDetector(store)),
     )
     result = await pipeline.build(0)
     assert result["communities"] == result["reports"] == result["embedded_reports"] == 2

@@ -12,7 +12,6 @@ import pytest
 
 from recon_graphrag.communities.reports import ReportRubric, ReportValidationError
 from recon_graphrag.communities.summarization import BuildStats, CommunitySummarizer
-from recon_graphrag.graphdb.store_base import _GENERATION_UNGUARDED
 from recon_graphrag.llm.base import LLMResponse
 from tests.pipelines.test_async_offload import BlockingCalls, with_heartbeat
 
@@ -22,6 +21,7 @@ class FakeReportGraphStore:
         self.stored_reports = []
         self.failed_reports = []
         self.existing_fingerprint: str | None = None
+        self.generations: list[str | None] = [None]
 
     def get_communities(self, graph_name, level=None):
         return [{"id": "community:1", "level": 0, "entity_count": 2}]
@@ -61,11 +61,18 @@ class FakeReportGraphStore:
             }
         ]
 
-    def store_community_report(self, report, graph_name):
-        self.stored_reports.append((graph_name, report))
+    def get_community_generations(self, graph_name, level=None):
+        return list(self.generations)
 
-    def mark_community_report_failed(self, graph_name, community_id, level, error):
+    def store_community_report(self, report, graph_name, *, expected_generation=None):
+        self.stored_reports.append((graph_name, report))
+        return True
+
+    def mark_community_report_failed(
+        self, graph_name, community_id, level, error, *, expected_generation=None
+    ):
         self.failed_reports.append((graph_name, community_id, level, error))
+        return True
 
     def get_child_community_reports(
         self, graph_name, community_id, level, child_level
@@ -1068,40 +1075,31 @@ class GuardedReportGraphStore(MultiCommunityStore):
         self.report_results: list[bool] = []
         self.mark_results: list[bool] = []
 
-    def _get_community_generations(self, graph_name, level):
+    def get_community_generations(self, graph_name, level=None):
         self.generation_reads.append(level)
         return list(self.generations)
 
-    def _store_community_report_guarded(
-        self, report, graph_name, *, expected_generation
+    def store_community_report(
+        self, report, graph_name, *, expected_generation=None
     ):
         self.guarded_stored_reports.append(
             (graph_name, report, expected_generation)
         )
         return self.report_results.pop(0) if self.report_results else True
 
-    def _mark_community_report_failed_guarded(
+    def mark_community_report_failed(
         self,
         graph_name,
         community_id,
         level,
         error,
         *,
-        expected_generation,
+        expected_generation=None,
     ):
         self.guarded_failed_reports.append(
             (graph_name, community_id, level, error, expected_generation)
         )
         return self.mark_results.pop(0) if self.mark_results else True
-
-    def store_community_report(self, report, graph_name):
-        self.public_stored_reports.append((graph_name, report))
-        super().store_community_report(report, graph_name)
-
-    def mark_community_report_failed(self, graph_name, community_id, level, error):
-        super().mark_community_report_failed(
-            graph_name, community_id, level, error
-        )
 
 
 @pytest.mark.asyncio
@@ -1128,14 +1126,14 @@ async def test_reused_direct_summarizer_captures_the_next_generation():
             self.current_generation = "generation-a"
             self.rejected_once = False
 
-        def _get_community_generations(
-            self, graph_name, level
+        def get_community_generations(
+            self, graph_name, level=None
         ) -> list[str | None]:
             self.generation_reads.append(level)
             return [self.current_generation]
 
-        def _store_community_report_guarded(
-            self, report, graph_name, *, expected_generation
+        def store_community_report(
+            self, report, graph_name, *, expected_generation=None
         ):
             self.guarded_stored_reports.append(
                 (graph_name, report, expected_generation)
@@ -1163,7 +1161,6 @@ async def test_reused_direct_summarizer_captures_the_next_generation():
     assert second_stats.succeeded == 1
     assert len(second_results) == 1
     assert summarizer._generation_changed is False
-    assert summarizer._generation_binding == "auto"
     assert [entry[2] for entry in store.guarded_stored_reports] == [
         "generation-a",
         "generation-b",
@@ -1178,14 +1175,14 @@ async def test_overlapping_direct_summarizers_keep_their_own_generation_snapshot
             super().__init__(count=1, generations=[])
             self.current_generation = "generation-a"
 
-        def _get_community_generations(
-            self, graph_name, level
+        def get_community_generations(
+            self, graph_name, level=None
         ) -> list[str | None]:
             self.generation_reads.append(level)
             return [self.current_generation]
 
-        def _store_community_report_guarded(
-            self, report, graph_name, *, expected_generation
+        def store_community_report(
+            self, report, graph_name, *, expected_generation=None
         ):
             self.guarded_stored_reports.append(
                 (graph_name, report, expected_generation)
@@ -1238,9 +1235,10 @@ async def test_overlapping_direct_summarizers_keep_their_own_generation_snapshot
 async def test_bound_summarizer_never_replaces_its_generation_with_a_newer_read():
     store = GuardedReportGraphStore(generations=["generation-new"])
     summarizer = CommunitySummarizer(cast(Any, store), cast(Any, FakeValidReportLLM()))
-    summarizer._bind_community_generation("generation-bound")
 
-    results, stats = await summarizer.generate_all(level=0)
+    results, stats = await summarizer.generate_all(
+        level=0, expected_generation="generation-bound"
+    )
 
     assert stats.succeeded == 1
     assert len(results) == 1
@@ -1334,30 +1332,6 @@ async def test_stale_failure_mark_does_not_raise_and_marks_supersession():
 
 
 @pytest.mark.asyncio
-async def test_custom_store_without_guards_warns_and_uses_public_writes(caplog):
-    store = FakeReportGraphStore()
-    summarizer = CommunitySummarizer(cast(Any, store), cast(Any, FakeValidReportLLM()))
-
-    with caplog.at_level(logging.WARNING):
-        _results, stats = await summarizer.generate_all(level=0)
-
-    assert stats.succeeded == 1
-    assert len(store.stored_reports) == 1
-    assert "not generation-guarded" in caplog.text
-
-
-def test_binding_the_unguarded_sentinel_is_rejected():
-    summarizer = CommunitySummarizer(
-        cast(Any, FakeReportGraphStore()), cast(Any, FakeValidReportLLM())
-    )
-
-    with pytest.raises(ValueError, match="unguarded sentinel"):
-        summarizer._bind_community_generation(
-            cast(Any, _GENERATION_UNGUARDED)
-        )
-
-
-@pytest.mark.asyncio
 async def test_guarded_generation_does_not_swallow_cancellation():
     started = asyncio.Event()
     never = asyncio.Event()
@@ -1383,7 +1357,7 @@ async def test_guarded_generation_does_not_swallow_cancellation():
 @pytest.mark.asyncio
 async def test_direct_summarizer_does_not_downgrade_when_the_generation_read_fails():
     class UnreadableGenerationStore(GuardedReportGraphStore):
-        def _get_community_generations(self, graph_name, level):
+        def get_community_generations(self, graph_name, level=None):
             raise RuntimeError("generation read failed")
 
     store = UnreadableGenerationStore(generations=["generation-a"])
@@ -1405,9 +1379,9 @@ class BlockingGuardedReportStore(GuardedReportGraphStore, BlockingCalls):
         GuardedReportGraphStore.__init__(self, count, generations)
         BlockingCalls.__init__(self)
 
-    def _get_community_generations(self, graph_name, level):
+    def get_community_generations(self, graph_name, level=None):
         self.block("generation_read")
-        return super()._get_community_generations(graph_name, level)
+        return super().get_community_generations(graph_name, level)
 
     def get_communities(self, graph_name, level=None):
         self.block("communities_read")
@@ -1433,19 +1407,19 @@ class BlockingGuardedReportStore(GuardedReportGraphStore, BlockingCalls):
         self.block("existing_read")
         return super().get_community_reports_by_keys(graph_name, keys, top_k)
 
-    def _store_community_report_guarded(
-        self, report, graph_name, *, expected_generation
+    def store_community_report(
+        self, report, graph_name, *, expected_generation=None
     ):
         self.block("report_write")
-        return super()._store_community_report_guarded(
+        return super().store_community_report(
             report, graph_name, expected_generation=expected_generation
         )
 
-    def _mark_community_report_failed_guarded(
-        self, graph_name, community_id, level, error, *, expected_generation
+    def mark_community_report_failed(
+        self, graph_name, community_id, level, error, *, expected_generation=None
     ):
         self.block("failure_write")
-        return super()._mark_community_report_failed_guarded(
+        return super().mark_community_report_failed(
             graph_name,
             community_id,
             level,
@@ -1487,9 +1461,10 @@ async def test_managed_summarizer_reads_and_failure_write_run_off_loop():
     summarizer = CommunitySummarizer(
         cast(Any, store), cast(Any, FailingReportLLM())
     )
-    summarizer._bind_community_generation("generation-a")
 
-    results, stats = await with_heartbeat(summarizer.generate_all(level=0))
+    results, stats = await with_heartbeat(
+        summarizer.generate_all(level=0, expected_generation="generation-a")
+    )
 
     assert results == []
     assert stats.failed == 1
@@ -1531,8 +1506,8 @@ class ReplacingGuardedReportStore(GuardedReportGraphStore):
             "report_status": "success",
         }
 
-    def _store_community_report_guarded(
-        self, report, graph_name, *, expected_generation
+    def store_community_report(
+        self, report, graph_name, *, expected_generation=None
     ):
         self.write_thread = threading.get_ident()
         self.write_generation = expected_generation
@@ -1545,8 +1520,8 @@ class ReplacingGuardedReportStore(GuardedReportGraphStore):
         self.write_finished.set()
         return True
 
-    def _mark_community_report_failed_guarded(
-        self, graph_name, community_id, level, error, *, expected_generation
+    def mark_community_report_failed(
+        self, graph_name, community_id, level, error, *, expected_generation=None
     ):
         self.failure_marks.append((community_id, expected_generation))
         if expected_generation != self.current_generation:

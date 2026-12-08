@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from recon_graphrag.embeddings.factory import OpenAIEmbeddings, OllamaEmbeddings
-from recon_graphrag.entity_text import _model_name, embedder_fingerprint
+from recon_graphrag.models.text import _model_name, embedder_fingerprint
 
 
 @pytest.mark.parametrize("model", [None, "", "text-embedding-3-small", "nomic-embed-text:latest"])

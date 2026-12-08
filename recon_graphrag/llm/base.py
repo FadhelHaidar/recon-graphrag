@@ -1,9 +1,4 @@
-"""Local LLM interface types.
-
-These protocols keep Recon-GraphRAG independent from provider-specific
-wrapper classes while preserving the simple ``ainvoke(...).content`` contract
-used throughout the SDK.
-"""
+"""Local LLM interface types independent of provider packages."""
 
 from __future__ import annotations
 
@@ -13,7 +8,7 @@ from typing import Any, Optional, Protocol, runtime_checkable
 
 @dataclass
 class LLMUsage:
-    """Token usage returned by a model provider, when available."""
+    """Token usage reported by a model provider."""
 
     request_tokens: Optional[int] = None
     response_tokens: Optional[int] = None
@@ -22,11 +17,7 @@ class LLMUsage:
 
 @dataclass
 class LLMResponse:
-    """Response returned by an LLM invocation.
-
-    ``finish_reason`` is optional provider completion metadata; missing or
-    unknown values do not imply failure. Refusals use the fixed status "refusal".
-    """
+    """Response returned by an LLM invocation."""
 
     content: str
     usage: Optional[LLMUsage] = None

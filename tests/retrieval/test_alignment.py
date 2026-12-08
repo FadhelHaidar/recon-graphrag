@@ -1,7 +1,6 @@
 """Tests for Microsoft GraphRAG alignment features.
 
-Covers: top_k_relationships, allow_general_knowledge, use_hyde,
-primer_folds, action_use_mixed_context.
+Covers: top_k_relationships, allow_general_knowledge, use_hyde, primer_folds.
 """
 
 # The fakes below implement only the members each test exercises, so they are
@@ -24,10 +23,7 @@ from recon_graphrag.retrieval.mixed_context import (
 )
 from recon_graphrag.retrieval.search_drift import DriftSearchRetriever
 from recon_graphrag.retrieval.search_global import GlobalSearchRetriever
-from recon_graphrag.retrieval.search_local import (
-    LocalSearchRetriever,
-    _format_entity_context,
-)
+from recon_graphrag.retrieval.search_local import LocalSearchRetriever
 
 
 class FakeGraphStore:
@@ -58,12 +54,22 @@ class FakeGraphStore:
         return [{"id": "a", "score": 1.0}]
 
     def fetch_entity_context(self, matches, retrieval_query=None, query_params=None, mode="local", graph_name=None):
-        self.calls.append(("fetch_entity_context", {"mode": mode}))
-        rels = [f"Person: Alice -[REL_{i}]-> Target: T{i}" for i in range(20)]
+        params = dict(query_params or {})
+        self.calls.append(("fetch_entity_context", {"mode": mode, "query_params": params}))
+        rel_limit = params.get("rel_limit", 20)
+        rels = [f"Person: Alice -[REL_{i}]-> Target: T{i}" for i in range(min(20, rel_limit))]
+        rel_records = [
+            {
+                "rel": f"REL_{i}", "source_id": "a", "source_name": "Alice",
+                "target_id": f"t{i}", "target_name": f"T{i}", "weight": 1.0,
+            }
+            for i in range(min(20, rel_limit))
+        ]
         return [
             {
                 "title": "Alice (Person)",
                 "relationships": rels,
+                "relationship_records": rel_records,
                 "source_text": ["Alice directed Inception in 2010."],
                 "source_chunk_ids": ["chunk:1"],
                 "score": matches[0]["score"],
@@ -133,98 +139,30 @@ class NoReportSearchStore(FakeGraphStore):
 
 # P1: top_k_relationships
 class TestTopKRelationships:
-    def test_format_entity_context_caps_relationships(self):
-        """_format_entity_context respects top_k_relationships."""
-        items = [
-            RetrievalItem(content={
-                "title": "Alice",
-                "relationships": [f"rel_{i}" for i in range(20)],
-                "source_text": ["text"],
-                "source_chunk_ids": [],
-            })
-        ]
-        result = RetrievalResult(items=items)
-
-        uncapped = _format_entity_context(result)
-        capped = _format_entity_context(result, top_k_relationships=5)
-
-        # Count "rel_" occurrences in each
-        assert uncapped.count("rel_") == 20
-        assert capped.count("rel_") == 5
-
-    def test_truncation_keeps_highest_weight_relationships(self):
-        """Truncation ranks parallel relationship_records by weight first."""
-        items = [
-            RetrievalItem(content={
-                "title": "Alice",
-                "relationships": ["weak", "strong", "medium"],
-                "relationship_records": [
-                    {"weight": 1.0},
-                    {"weight": 9.0},
-                    {"weight": 5.0},
-                ],
-                "source_text": [],
-                "source_chunk_ids": [],
-            })
-        ]
-        result = RetrievalResult(items=items)
-        output = _format_entity_context(result, top_k_relationships=2)
-        assert "strong" in output
-        assert "medium" in output
-        assert "weak" not in output
-
-    def test_citation_metadata_rendered_once(self):
-        """Citation metadata block appears once, not per entity section."""
-        from recon_graphrag.models.artifacts import Citation
-
-        items = [
-            RetrievalItem(content={"title": f"E{i}", "relationships": [],
-                                   "source_text": [], "source_chunk_ids": []})
-            for i in range(3)
-        ]
-        result = RetrievalResult(items=items)
-        citations = [Citation(document_id="d1", chunk_id="c1", metadata={"page": 1})]
-        output = _format_entity_context(result, citations=citations)
-        assert output.count("Citation metadata:") == 1
-
-    def test_format_entity_context_none_means_no_cap(self):
-        """top_k_relationships=None preserves all relationships."""
-        items = [
-            RetrievalItem(content={
-                "title": "Alice",
-                "relationships": [f"rel_{i}" for i in range(15)],
-                "source_text": [],
-                "source_chunk_ids": [],
-            })
-        ]
-        result = RetrievalResult(items=items)
-        output = _format_entity_context(result)
-        assert output.count("rel_") == 15
-
     @pytest.mark.asyncio
     async def test_local_search_passes_top_k_relationships(self):
-        """LocalSearchRetriever passes top_k_relationships to formatter."""
+        """LocalSearchRetriever forwards top_k_relationships as Cypher rel_limit."""
         store = FakeGraphStore()
         llm = FakeLLM()
-        retriever = LocalSearchRetriever(
-            store, llm, FakeEmbedder(), top_k_relationships=3, use_mixed_context=False,
-        )
+        retriever = LocalSearchRetriever(store, llm, FakeEmbedder(), top_k_relationships=3)
 
         result = await retriever.search("query", top_k=1, synthesize_response=False)
 
-        # Should have at most 3 relationships in context
+        fetch_calls = [c[1] for c in store.calls if c[0] == "fetch_entity_context"]
+        assert fetch_calls[-1]["query_params"]["rel_limit"] == 3
         assert result.context.count("REL_") <= 3
 
     @pytest.mark.asyncio
     async def test_local_search_default_top_k_relationships_is_10(self):
-        """Default top_k_relationships=10 caps at 10."""
+        """Default top_k_relationships=10 forwards rel_limit=10."""
         store = FakeGraphStore()
         llm = FakeLLM()
-        retriever = LocalSearchRetriever(store, llm, FakeEmbedder(), use_mixed_context=False)
+        retriever = LocalSearchRetriever(store, llm, FakeEmbedder())
 
         result = await retriever.search("query", top_k=1, synthesize_response=False)
 
-        # Store returns 20 relationships; default cap is 10
+        fetch_calls = [c[1] for c in store.calls if c[0] == "fetch_entity_context"]
+        assert fetch_calls[-1]["query_params"]["rel_limit"] == 10
         assert result.context.count("REL_") == 10
 
 
@@ -237,11 +175,12 @@ def _make_gk_reports(n: int = 2) -> list[dict]:
 
 def _make_gk_map_response(helpfulness: int = 0) -> str:
     import json as _json
-    return _json.dumps({
-        "answer": "No relevant information found." if helpfulness == 0 else "Some answer.",
-        "helpfulness": helpfulness,
-        "report_ids": ["report:0:0"],
-    })
+    points = (
+        []
+        if helpfulness == 0
+        else [{"description": "Some answer.", "score": helpfulness, "report_ids": ["report:0:0"]}]
+    )
+    return _json.dumps({"points": points})
 
 
 class GKFakeGraphStore:
@@ -266,7 +205,7 @@ class TestAllowGeneralKnowledge:
         store = GKFakeGraphStore(reports)
 
         class ZeroLLM:
-            async def ainvoke(self, prompt):
+            async def ainvoke(self, prompt, **kwargs):
                 from unittest.mock import MagicMock
                 return MagicMock(content=_make_gk_map_response(0))
 
@@ -282,7 +221,7 @@ class TestAllowGeneralKnowledge:
         class GKLLM:
             def __init__(self):
                 self.prompts = []
-            async def ainvoke(self, prompt):
+            async def ainvoke(self, prompt, **kwargs):
                 from unittest.mock import MagicMock
 
                 self.prompts.append(prompt)
@@ -305,7 +244,7 @@ class TestAllowGeneralKnowledge:
         class ZeroLLM:
             def __init__(self):
                 self.call_count = 0
-            async def ainvoke(self, prompt):
+            async def ainvoke(self, prompt, **kwargs):
                 self.call_count += 1
                 from unittest.mock import MagicMock
                 return MagicMock(content=_make_gk_map_response(0))
@@ -389,7 +328,6 @@ class TestDriftPrimerFolds:
             config=DriftSearchConfig(
                 primer_top_k=4, primer_folds=2, use_hyde=False,
                 max_rounds=1, actions_per_round=10,
-                action_use_mixed_context=False,
             ),
         )
 
@@ -435,14 +373,8 @@ class _EmptyRetrieverResult:
 
 class TestDriftActionMixedContext:
     @pytest.mark.asyncio
-    async def test_action_use_mixed_context_default_is_true(self):
-        """action_use_mixed_context defaults to True."""
-        config = DriftSearchConfig()
-        assert config.action_use_mixed_context is True
-
-    @pytest.mark.asyncio
     async def test_action_mixed_context_creates_builder(self):
-        """action_use_mixed_context=True creates MixedContextBuilder."""
+        """Action execution creates MixedContextBuilder."""
         store = FakeGraphStore()
         retriever = DriftSearchRetriever(
             cast(Any, store), cast(Any, FakeLLM()), cast(Any, FakeEmbedder()),

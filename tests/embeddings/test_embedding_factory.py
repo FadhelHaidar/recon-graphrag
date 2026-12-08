@@ -103,10 +103,6 @@ def test_sentence_transformer_missing_extra_has_actionable_guidance(monkeypatch)
 
     assert str(exc_info.value) == (
         "Could not import the local embedding dependencies. "
-        "Reinstall Recon-GraphRAG from the same Git URL or wheel with "
-        "the [local-embeddings] extra. For example, for a Git install, "
-        'run `pip install "recon-graphrag[local-embeddings] @ '
-        'git+https://github.com/FadhelHaidar/recon-graphrag.git"`. '
-        "See https://github.com/FadhelHaidar/recon-graphrag/blob/main/"
-        "docs/01-installation.md#troubleshooting."
+        "Reinstall Recon-GraphRAG with the [local-embeddings] extra "
+        "(see docs/01-installation.md#troubleshooting)."
     )

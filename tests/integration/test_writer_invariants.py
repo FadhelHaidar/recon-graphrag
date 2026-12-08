@@ -15,16 +15,20 @@ import pytest
 from neo4j.exceptions import Neo4jError
 
 from recon_graphrag.embeddings.base import BaseEmbedder
-from recon_graphrag.embeddings.entities import EntityEmbedder
-from recon_graphrag.entity_text import entity_embedding_fingerprint
+from recon_graphrag.pipelines.entity_embedder import EntityEmbedder
+from recon_graphrag.models.text import entity_embedding_fingerprint
 from recon_graphrag.extraction.assembler import GraphDocumentAssembler
 from recon_graphrag.extraction.chunking import TextChunk
 from recon_graphrag.extraction.structured import ColumnEntity, RowMapping
-from recon_graphrag.extraction.types import ExtractedNode, GraphExtraction
+from recon_graphrag.extraction.types import (
+    ExtractedNode,
+    GraphExtraction,
+)
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.graphdb.neo4j.store import Neo4jGraphStore
 from recon_graphrag.pipelines.graphrag_pipeline import GraphBuilderPipeline
-from recon_graphrag.pipelines.writer import CypherGraphWriter
+from recon_graphrag import create_entity_resolver
+from recon_graphrag.graphdb.writer import CypherGraphWriter
 from tests.integration.factories import get_memgraph_store, get_neo4j_store
 from tests.integration.support import cleanup_graph, require_integration_env
 from tests.pipelines.test_writer_replacement import build_document
@@ -87,7 +91,7 @@ def test_resolve_then_replace_preserves_ownership_strength_and_uid(case, reverse
         document.relationships[0].strength = strength
         writer.write_graph_document(document)
 
-    result = asyncio.run(store.resolve_entities_normalized(graph_name=graph))
+    result = asyncio.run(create_entity_resolver(store).resolve(strategy="normalized", graph_name=graph))
     assert result["merged_groups"] == 1 and not result["skipped"]
     person = next(row["props"] for row in read_entities(store, graph)
                   if row["props"]["id"] != "target")
@@ -171,7 +175,7 @@ def test_resolved_entities_can_be_embedded_without_description_summarization(cas
             chunks=[doc + ":c0"], document_id=doc, graph_name=graph,
             entities=[(entity_id, "Alice", description)],
         ))
-    asyncio.run(store.resolve_entities_normalized(graph_name=graph))
+    asyncio.run(create_entity_resolver(store).resolve(strategy="normalized", graph_name=graph))
     provider = MagicMock(spec=BaseEmbedder)
     provider.model = "local-regression"
     provider.async_embed_query = AsyncMock(return_value=[0.2] * 1536)
@@ -348,9 +352,13 @@ def test_chunk_local_ids_do_not_bypass_conflict_aware_resolution(case):
     )
     assert len(document.entities) == 4
     CypherGraphWriter(store).write_graph_document(document)
-    result = asyncio.run(store.resolve_entities_normalized(
-        graph_name=graph, conflict_properties=["birth_date"],
-    ))
+    result = asyncio.run(
+        create_entity_resolver(store).resolve(
+            strategy="normalized",
+            graph_name=graph,
+            conflict_properties=["birth_date"],
+        )
+    )
     assert result["merged_groups"] == 0
     assert len(read_entities(store, graph)) == 4
     assert sorted(row["props"]["name"] for row in read_entities(store, graph)) == [
@@ -374,7 +382,7 @@ async def test_merge_retargets_claim_objects_outside_merge_group_and_not_other_g
             {"g": graph, "scope": scope},
         )
 
-    result = await store.resolve_entities_normalized(graph_name=graph)
+    result = await create_entity_resolver(store).resolve(strategy="normalized", graph_name=graph)
     assert not result["skipped"] and result["merged_groups"] == 1
     entities = read_entities(store, graph)
     assert len(entities) == 2
@@ -561,7 +569,7 @@ class _GatePausingStore:
 
 def _gate_staged_read_state(self, graph_document):
     """Candidate reader: evidence/claims only when previous chunks exist."""
-    from recon_graphrag.pipelines.writer import _DocumentState
+    from recon_graphrag.graphdb._writer_helpers import _DocumentState
 
     document = graph_document.document
     params = {"graph_name": document.graph_name, "document_id": document.id}

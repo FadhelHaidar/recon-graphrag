@@ -4,7 +4,7 @@ from collections import Counter
 
 import pytest
 
-from recon_graphrag.retrieval import search_drift
+from recon_graphrag.retrieval import mixed_context
 from recon_graphrag.utils.tokens import ApproximateTokenCounter
 from tests.manual import benchmark_drift
 from tests.manual.benchmark_drift import instrumentation, run_benchmark
@@ -13,13 +13,13 @@ from tests.manual.benchmark_drift import instrumentation, run_benchmark
 def test_drift_benchmark_attribution_and_shared_search_isolation():
     original_thread = asyncio.to_thread
     original_count = ApproximateTokenCounter.count
-    original_citations = search_drift.resolve_chunk_citations
+    original_citations = mixed_context.resolve_chunk_citations
     report = asyncio.run(run_benchmark(db_latency=0, llm_latency=0, embed_latency=0,
                                      runs=2, concurrency=2, workers=1,
                                      repair=True, graph=True, shared=True))
     assert asyncio.to_thread is original_thread
     assert ApproximateTokenCounter.count is original_count
-    assert search_drift.resolve_chunk_citations is original_citations
+    assert mixed_context.resolve_chunk_citations is original_citations
     assert report["fake_only"]
     rows = report["searches"]
     assert len(rows) == 4

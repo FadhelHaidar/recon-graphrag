@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import pytest
 
-from recon_graphrag.communities.memgraph.detection import CommunityDetector
+from recon_graphrag.communities.memgraph.detection import (
+    MemgraphCommunityDetector as CommunityDetector,
+)
 from recon_graphrag.graphdb._community_publication import (
     new_community_generation_token,
     replace_community_hierarchy,
@@ -76,8 +78,11 @@ def publish_controlled_layout(store):
             entity_ids[entity_id]: [int(community_id)]
             for entity_id, community_id in assignments.items()
         }
-        community_rows, membership_rows, parent_rows = (
-            detector._build_hierarchy_rows(paths)
+        community_rows, membership_rows, parent_rows = detector._build_hierarchy_rows(
+            paths,
+            entity_id_key="entity_id",
+            create_communities=True,
+            cap_levels=detector.max_levels,
         )
         token = new_community_generation_token()
 

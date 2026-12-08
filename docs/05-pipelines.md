@@ -452,7 +452,7 @@ layer of structured evidence when enabled.
 
 ### Document replacement and legacy graphs
 
-The default writer replaces one document's contribution within its `graph_name`. This also applies to `store.write_graph_document()`.
+The default writer replaces one document's contribution within its `graph_name`. This rule also applies when you call `CypherGraphWriter(store).write_graph_document()` directly.
 Reusing a document ID removes obsolete chunks, evidence, and claims, and replaces descriptions.
 The writer recomputes relationship chunk counts, weights, and maximum strength from surviving contributions.
 Shared evidence and descriptions remain. The writer deletes only unreferenced entities and relationships without surviving evidence.
@@ -834,17 +834,17 @@ The managed report embedding pass records the input text fingerprint, content fi
 
 A provider failure in the managed pass records `report_embedding_error`; the report stays eligible for a later managed pass. Each managed pass attempts each report key at most once, so a permanent failure does not block later reports in the same pass. A later managed pass retries it. Blank report text is marked failed without a provider call.
 
-The public `get_unembedded_community_reports()` and `upsert_community_report_vectors()` methods form the legacy manual loop. The selector returns only rows with no vector and no failure marker. The paired write sets the vector and clears the failure marker. A repeated select, embed, and upsert loop therefore ends. A report text change clears the marker and makes the row eligible again. Use `CommunityReportEmbedder` for managed refresh, model-change detection, and failure retries.
+The `VectorStore` protocol defines unified certified methods (`get_unembedded_community_reports()`, `upsert_community_report_vectors()`, and `mark_community_report_embeddings_failed()`). Each method accepts `expected_generation` and snapshot pairs so concurrent replacements reject stale writes. `CommunityReportEmbedder` uses `exclude_keys` to skip attempted keys inside a single pass and retries failed reports on later passes.
 
 If the report text, generation, or embedding revision changes during a provider call, the store rejects the late vector or failure marker. A newer committed vector advances the revision. A different model fingerprint makes the report eligible on the next managed pass. The dimension of the report vectors must match `community-report-embeddings`. If the dimension changes, [rebuild the indexes](04-indexing.md#rebuilding-indexes) and embed the reports again.
 
-`CommunityReportEmbedder.embed_reports()` uses the managed pass. On a built-in store, it samples each selected row's generation and writes with the row snapshot. `CommunityPipeline` uses the bound private pass for its detection token. Custom stores without the guarded private operations keep the legacy public path, which cannot detect stale in-flight results or model changes.
+`CommunityReportEmbedder.embed_reports()` uses this certified path directly. On a built-in store, it reads each report snapshot before calling the embedder and writes certified pairs atomically. `CommunityPipeline` passes its detection generation token to `embed_reports()`.
 
 ### Compatibility limits
 
-Public result keys and method signatures are unchanged. `detect_communities()` still returns the stats list. `build()` still returns its existing keys. `embed_reports()` still returns a count. The public report selection method still returns the four public row keys and keeps its original missing-vector and failure-marker filters.
+Public result keys and method signatures stay consistent across releases. `detect()` returns the stats list. `build()` returns its existing keys. `embed_reports()` returns a count. `get_unembedded_community_reports()` returns the six snapshot keys (`id`, `level`, `title`, `report_text`, `generation`, `embedding_revision`).
 
-The guarded operations are private store methods; they are not part of the public `GraphStore` protocol. A custom store can omit them and keep the old public path, but it loses generation and revision checks. The private selection adds `generation` and `embedding_revision` to its rows.
+These certified operations are part of the public `VectorStore` protocol. Custom stores that implement `VectorStore` receive generation, text, and revision validation consistently.
 
 Model-change detection uses the embedder identity fingerprint. The fingerprint is best effort: it covers provider class, model name, model parameters, and target dimension. It cannot detect an endpoint change or an Azure deployment change when those values stay the same. The SDK adds no separate provider identity API. The fingerprint does not prove that vectors from two models are comparable. Change the index and re-embed when the model or dimension changes.
 

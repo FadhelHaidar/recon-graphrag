@@ -62,12 +62,10 @@ async def main():
     # Create search instances with aligned defaults
     drift_config = DriftSearchConfig(
         use_hyde=False,  # skip HyDE for faster smoke test
-        action_use_mixed_context=True,
     )
     local_search = LocalSearchRetriever(
         store, llm, embedder,
         graph_name=graph_name,
-        use_mixed_context=True,
         top_k_relationships=10,
     )
     global_search = GlobalSearchRetriever(

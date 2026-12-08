@@ -14,11 +14,12 @@ from uuid import uuid4
 
 import pytest
 
-from recon_graphrag.embeddings.entities import EntityEmbedder
-from recon_graphrag.entity_text import text_fingerprint
-from recon_graphrag.extraction.types import GraphDocument
+from recon_graphrag.pipelines.entity_embedder import EntityEmbedder
+from recon_graphrag.models.text import text_fingerprint
+from recon_graphrag.models.graph import GraphDocument
 from recon_graphrag.graphdb.base import GraphStore
-from recon_graphrag.pipelines.writer import CypherGraphWriter
+from recon_graphrag import create_entity_resolver
+from recon_graphrag.graphdb.writer import CypherGraphWriter
 from tests.integration.factories import get_memgraph_store, get_neo4j_store
 from tests.integration.support import cleanup_graph, require_integration_env
 from tests.pipelines.test_writer_replacement import build_document
@@ -766,7 +767,7 @@ async def test_resolve_then_replace_preserves_logical_edge_identity(case) -> Non
         chunk_ids=("doc:2:c0",),
     )
 
-    result = await store.resolve_entities_exact(graph_name=graph, dry_run=False)
+    result = await create_entity_resolver(store).resolve(strategy="exact", graph_name=graph, dry_run=False)
     assert result["merged_groups"] == 1
 
     keys = [
@@ -1611,7 +1612,7 @@ def test_resolution_rejects_unsafe_incident_edges_without_mutation(case, edge_gr
             "MATCH (e:__Entity__ {graph_name: $graph_name}) RETURN e.id AS id, properties(e) AS props ORDER BY id",
             {"graph_name": graph})
         with pytest.raises(ValueError, match="foreign or unscoped"):
-            asyncio.run(store.resolve_entities_exact(graph_name=graph))
+            asyncio.run(create_entity_resolver(store).resolve(strategy="exact", graph_name=graph))
         assert before == store.execute_query(
             "MATCH (e:__Entity__ {graph_name: $graph_name}) RETURN e.id AS id, properties(e) AS props ORDER BY id",
             {"graph_name": graph})
@@ -1629,7 +1630,7 @@ def test_resolution_preserves_legacy_structural_edges(case):
     CypherGraphWriter(store).write_graph_document(build_document(
         chunks=["doc:1:c0"], entities=[("a", "Alice", None), ("b", "Alice", None)],
         claims=[("claim:1", "b", "doc:1:c0")], graph_name=graph))
-    result = asyncio.run(store.resolve_entities_exact(graph_name=graph))
+    result = asyncio.run(create_entity_resolver(store).resolve(strategy="exact", graph_name=graph))
     assert result["merged_nodes"] == 2
     assert len(claim_graph(store, graph, "claim:1")["subjects"]) == 1
     assert store.execute_query(
@@ -1638,7 +1639,7 @@ def test_resolution_preserves_legacy_structural_edges(case):
 
 
 def test_legacy_vector_rejects_concurrent_type_change(case):
-    from recon_graphrag.entity_text import entity_embedding_fingerprint
+    from recon_graphrag.models.text import entity_embedding_fingerprint
 
     store, graph = case
     id_func = "elementId" if type(store).__name__ == "Neo4jGraphStore" else "id"
@@ -1722,7 +1723,7 @@ def test_resolution_rejects_foreign_collision_at_canonical_endpoint(case, edge_g
                RETURN s.id AS source, t.id AS target, properties(r) AS props ORDER BY source, target"""
     before = store.execute_query(query, {"graph_name": graph})
     with pytest.raises(ValueError, match="foreign or unscoped"):
-        asyncio.run(store.resolve_entities_exact(graph_name=graph))
+        asyncio.run(create_entity_resolver(store).resolve(strategy="exact", graph_name=graph))
     assert store.execute_query(query, {"graph_name": graph}) == before
 
 

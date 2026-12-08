@@ -7,7 +7,7 @@ from typing import cast
 
 import pytest
 
-from recon_graphrag.extraction.types import (
+from recon_graphrag.models.graph import (
     ChunkRecord,
     DocumentRecord,
     EntityRecord,
@@ -17,7 +17,7 @@ from recon_graphrag.extraction.types import (
 )
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.models.artifacts import ClaimRecord, SourceReference
-from recon_graphrag.pipelines.writer import CypherGraphWriter
+from recon_graphrag.graphdb.writer import CypherGraphWriter
 from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
 
 

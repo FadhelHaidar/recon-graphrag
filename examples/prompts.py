@@ -44,29 +44,30 @@ Do NOT mention communities, nodes, edges, graphs, relationships, or database str
 
 Answer:"""
 
-GLOBAL_MAP_PROMPT = """You are a film industry analyst. Based on this analyst report segment, answer the question.
+GLOBAL_MAP_PROMPT = """You are a film industry analyst. Based on this analyst report segment, extract scored evidence points that help answer the question.
 
 Question: {query}
 
 Report Segment:
 {batch_text}
 
-Provide a partial answer focusing on what this segment contributes.
-Be specific and cite details from the segment using [Report:id] citations when report IDs are available.
+Extract distinct, specific points supported by this segment.
 Do NOT mention communities, nodes, edges, graphs, or database structure. Speak in plain language.
+Score each point 0-100 for relevance, and copy exact report IDs from each "Report {{id}}:" header (without "Report " or the trailing colon).
 Return valid JSON only.
 
 JSON format:
 {{
-  "answer": "Your partial answer based on this segment...",
-  "helpfulness": 75,
-  "report_ids": ["report:1:0"],
-  "references": [
-    {{"target_id": "entity-or-claim-id", "target_type": "entity"}}
+  "points": [
+    {{
+      "description": "Your self-contained point supported by this segment...",
+      "score": 75,
+      "report_ids": ["report:1:0"]
+    }}
   ]
 }}
 
-If the segment contains no relevant information, set helpfulness to 0 and answer to "No relevant information found."
+Return an empty "points" array if the segment contains no relevant information.
 """
 
 GLOBAL_REDUCE_PROMPT = """You are a film industry analyst synthesizing multiple analyst perspectives.

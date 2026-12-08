@@ -5,7 +5,8 @@ from uuid import uuid4
 
 import pytest
 
-from recon_graphrag.extraction.description_summarizer import DescriptionSummarizer
+from recon_graphrag import CypherGraphWriter, create_entity_resolver
+from recon_graphrag.pipelines.summarizer import DescriptionSummarizer
 from recon_graphrag.extraction.types import ExtractedClaim
 from recon_graphrag.utils.tokens import ApproximateTokenCounter
 from tests.extraction.test_claim_identity import assemble_claims
@@ -40,10 +41,10 @@ def test_distinct_claim_assertions_survive_replacement(quality_store):
     second = ExtractedClaim("alice", "role", "Alice leads the company.", object_entity_id="beta")
     legacy = assemble_claims([first], graph_name=graph_name)
     legacy.claims[0].id = "legacy-generated-claim"
-    store.write_graph_document(legacy)
+    CypherGraphWriter(store).write_graph_document(legacy)
     current = assemble_claims([first, second], graph_name=graph_name)
-    store.write_graph_document(current)
-    store.write_graph_document(current)
+    CypherGraphWriter(store).write_graph_document(current)
+    CypherGraphWriter(store).write_graph_document(current)
     rows = store.execute_query(
         "MATCH (c:Claim {graph_name: $graph_name}) RETURN c.id AS id, c.object_entity_id AS object_id",
         {"graph_name": graph_name},
@@ -58,21 +59,21 @@ async def test_property_changes_regenerate_summary_and_omissions_do_not(quality_
     store, graph_name = quality_store
     document = build_document(chunks=["chunk"], entities=[("alice", "Alice", "Source fact")], graph_name=graph_name)
     document.entities[0].properties["role"] = "Engineer"
-    store.write_graph_document(document)
+    CypherGraphWriter(store).write_graph_document(document)
     llm = MagicMock(ainvoke=AsyncMock(return_value=MagicMock(content="Current summary")))
     summarizer = DescriptionSummarizer(llm, store, graph_name)
     assert (await summarizer.summarize_entities())["summarized"] == 1
-    store.write_graph_document(document)
+    CypherGraphWriter(store).write_graph_document(document)
     assert not store.get_entities_needing_summary(graph_name)
     del document.entities[0].properties["role"]
-    store.write_graph_document(document)
+    CypherGraphWriter(store).write_graph_document(document)
     assert not store.get_entities_needing_summary(graph_name)
     document.entities[0].properties["role"] = "CEO"
-    store.write_graph_document(document)
+    CypherGraphWriter(store).write_graph_document(document)
     assert (await summarizer.summarize_entities())["summarized"] == 1
     assert "CEO" in llm.ainvoke.call_args.args[0]
     document.entities[0].properties["role"] = None
-    store.write_graph_document(document)
+    CypherGraphWriter(store).write_graph_document(document)
     assert (await summarizer.summarize_entities())["summarized"] == 1
     assert "CEO" not in llm.ainvoke.call_args.args[0]
     assert llm.ainvoke.await_count == 3
@@ -82,11 +83,11 @@ async def test_property_changes_regenerate_summary_and_omissions_do_not(quality_
 async def test_resolution_invalidates_previous_entity_summaries(quality_store):
     store, graph_name = quality_store
     document = build_document(chunks=["chunk"], entities=[("one", "Alice", "First fact"), ("two", "ALICE", "Second fact")], graph_name=graph_name)
-    store.write_graph_document(document)
+    CypherGraphWriter(store).write_graph_document(document)
     llm = MagicMock(ainvoke=AsyncMock(return_value=MagicMock(content="Summary")))
     summarizer = DescriptionSummarizer(llm, store, graph_name)
     assert (await summarizer.summarize_entities())["summarized"] == 2
-    result = await store.resolve_entities_normalized(graph_name=graph_name)
+    result = await create_entity_resolver(store).resolve(strategy="normalized", graph_name=graph_name)
     assert result["merged_groups"] == 1
     assert result["merged_nodes"] == 2
     assert (await summarizer.summarize_entities())["summarized"] == 1
@@ -95,14 +96,14 @@ async def test_resolution_invalidates_previous_entity_summaries(quality_store):
 @pytest.mark.asyncio
 async def test_relationship_evidence_survives_summary_and_document_replacement(quality_store):
     store, graph_name = quality_store
-    store.write_graph_document(relationship_document(["First fact", "Second fact"], graph_name=graph_name))
-    store.write_graph_document(relationship_document(["Other document fact"], document_id="other", graph_name=graph_name))
+    CypherGraphWriter(store).write_graph_document(relationship_document(["First fact", "Second fact"], graph_name=graph_name))
+    CypherGraphWriter(store).write_graph_document(relationship_document(["Other document fact"], document_id="other", graph_name=graph_name))
     llm = MagicMock(ainvoke=AsyncMock(return_value=MagicMock(content="Summary")))
     summarizer = DescriptionSummarizer(llm, store, graph_name)
     assert (await summarizer.summarize_relationships())["summarized"] == 1
     assert "First fact" in llm.ainvoke.call_args.args[0]
     assert "Second fact" in llm.ainvoke.call_args.args[0]
-    store.write_graph_document(relationship_document(["First fact"], graph_name=graph_name))
+    CypherGraphWriter(store).write_graph_document(relationship_document(["First fact"], graph_name=graph_name))
     pending = store.get_relationships_needing_summary(graph_name)
     assert len(pending) == 1
     assert set(pending[0]["descriptions"]) == {"First fact", "Other document fact"}
@@ -115,7 +116,7 @@ async def test_complete_entity_evidence_reaches_bounded_summary_requests(quality
     store, graph_name = quality_store
     descriptions = ["Evidence " * 500, "MARKER_AFTER_2000"]
     document = entity_document(descriptions, graph_name=graph_name)
-    store.write_graph_document(document)
+    CypherGraphWriter(store).write_graph_document(document)
     candidates = store.get_entities_needing_summary(graph_name)
     assert len(candidates) == 1
     assert candidates[0]["descriptions"] == [text.strip() for text in descriptions]
@@ -128,15 +129,15 @@ async def test_complete_entity_evidence_reaches_bounded_summary_requests(quality
     assert len(prompts) > 1
     assert any("MARKER_AFTER_2000" in prompt for prompt in prompts)
     assert all(counter.count(prompt) + 64 <= 900 for prompt in prompts)
-    store.write_graph_document(entity_document(["Other owned fact"], document_id="other", graph_name=graph_name))
-    store.write_graph_document(entity_document(["Replacement fact"], graph_name=graph_name))
+    CypherGraphWriter(store).write_graph_document(entity_document(["Other owned fact"], document_id="other", graph_name=graph_name))
+    CypherGraphWriter(store).write_graph_document(entity_document(["Replacement fact"], graph_name=graph_name))
     pending = store.get_entities_needing_summary(graph_name)
     assert set(pending[0]["descriptions"]) == {"Other owned fact", "Replacement fact"}
 
 
 @pytest.mark.asyncio
 async def test_embedding_failed_first_batch_does_not_starve_backlog(quality_store):
-    from recon_graphrag.embeddings import EntityEmbedder
+    from recon_graphrag.pipelines import EntityEmbedder
 
     store, graph_name = quality_store
     store.execute_query(

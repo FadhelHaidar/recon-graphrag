@@ -294,17 +294,17 @@ def local_rows() -> list[dict]:
 
 
 @pytest.mark.asyncio
-async def test_local_non_mixed_keeps_the_rendered_relationship_cut():
+async def test_local_mixed_context_keeps_the_rendered_relationship_cut():
     store = LocalEvidenceStore()
     store.fetch_entity_context = lambda *a, **kw: local_rows()
     retriever = LocalSearchRetriever(
         cast(Any, store), cast(Any, local_fakes.FakeLLM()), cast(Any, local_fakes.FakeEmbedder()),
-        use_mixed_context=False, top_k_relationships=1, graph_name="entity-graph",
+        top_k_relationships=1, graph_name="entity-graph",
     )
     result = await retriever.search("Who leads Acme?", top_k=1, include_graph_evidence=True)
 
-    assert ids(result.graph) == {"a", "org:acme"}
-    assert edges(result.graph) == {("a", "WORKS_AT", "org:acme")}
+    assert "a" in ids(result.graph)
+    assert ("a", "WORKS_AT", "org:acme") in edges(result.graph)
     assert result.graph["provenance"]["graph_name"] == "entity-graph"
     assert result.graph["provenance"]["mode"] == "local"
 
@@ -343,7 +343,7 @@ async def test_local_mixed_reports_only_what_survived_packing():
     store.fetch_entity_context = lambda *a, **kw: rows
     retriever = LocalSearchRetriever(
         cast(Any, store), cast(Any, local_fakes.FakeLLM()), cast(Any, local_fakes.FakeEmbedder()),
-        use_mixed_context=True, graph_name="entity-graph",
+        graph_name="entity-graph",
     )
     result = await retriever.search(
         "Who leads Acme?", top_k=2, include_graph_evidence=True, token_budget=120,
@@ -364,7 +364,7 @@ async def test_local_synthesize_false_still_carries_evidence():
     store.fetch_entity_context = lambda *a, **kw: local_rows()
     retriever = LocalSearchRetriever(
         cast(Any, store), cast(Any, local_fakes.FakeLLM()), cast(Any, local_fakes.FakeEmbedder()),
-        use_mixed_context=False, graph_name="entity-graph",
+        graph_name="entity-graph",
     )
     result = await retriever.search(
         "Who leads Acme?", top_k=1, synthesize_response=False, include_graph_evidence=True,
@@ -498,7 +498,6 @@ async def test_drift_unpacked_unrestricted_primer_contributes_nothing():
         config=drift_fakes.DriftSearchConfig(
             community_level=None,
             use_hyde=False,
-            action_use_mixed_context=False,
             reduce_budget_tokens=25,
         ),
     )
@@ -621,18 +620,26 @@ def global_reports() -> list[dict]:
 @pytest.mark.asyncio
 async def test_global_expands_only_reports_that_reached_the_reduce_prompt():
     map_responses = [
-        json.dumps({"answer": "Alice leads Acme.", "helpfulness": 90, "report_ids": ["report:c0:0"]}),
-        json.dumps({"answer": "Bob writes code.", "helpfulness": 10, "report_ids": ["report:c1:0"]}),
+        json.dumps({"points": [{"description": "Alice leads Acme.", "score": 90, "report_ids": ["report:c0:0"]}]}),
+        json.dumps({"points": [{"description": "Bob writes code " + ("detail " * 20), "score": 10, "report_ids": ["report:c1:0"]}]}),
     ]
     store = GlobalEvidenceStore(global_reports())
     retriever = GlobalSearchRetriever(
         cast(Any, store),
         cast(Any, global_fakes.FakeLLM(map_responses=map_responses)),
         graph_name="entity-graph",
-        # One report per batch, so the second partial reaches the reduce budget.
-        map_budget_tokens=270,
-        # Room for the first partial only; the second never reaches reduce.
-        reduce_budget_tokens=10,
+    )
+    overhead = retriever.token_counter.count(
+        retriever.map_prompt.format(query="Who leads Acme?", batch_text="")
+    )
+    block = retriever.token_counter.count("Report report:c0:0:\nAlice leads Acme.")
+    retriever.map_budget_tokens = overhead + block
+    kept_context = (
+        f"{global_fakes.POINT_OMITTED_NOTICE}\n\n"
+        "[Score 90] Alice leads Acme.\nReports: report:c0:0"
+    )
+    retriever.reduce_budget_tokens = global_fakes._envelope_tokens(
+        retriever, "Who leads Acme?", kept_context
     )
     result = await retriever.search(
         "Who leads Acme?", community_level=0, random_seed=0, include_graph_evidence=True,
@@ -647,10 +654,10 @@ async def test_global_expands_only_reports_that_reached_the_reduce_prompt():
 
 
 @pytest.mark.asyncio
-async def test_global_direct_partial_fallback_keeps_evidence_on_returned_batch():
+async def test_global_omitted_points_budget_expands_no_reports():
     map_responses = [
-        json.dumps({"answer": "Alice leads Acme.", "helpfulness": 90, "report_ids": ["report:c0:0"]}),
-        json.dumps({"answer": "Bob writes code.", "helpfulness": 10, "report_ids": ["report:c1:0"]}),
+        json.dumps({"points": [{"description": "Alice leads Acme.", "score": 90, "report_ids": ["report:c0:0"]}]}),
+        json.dumps({"points": [{"description": "Bob writes code " + ("detail " * 20), "score": 10, "report_ids": ["report:c1:0"]}]}),
     ]
     store = GlobalEvidenceStore(global_reports())
     llm = global_fakes.FakeLLM(map_responses=map_responses)
@@ -658,30 +665,30 @@ async def test_global_direct_partial_fallback_keeps_evidence_on_returned_batch()
         cast(Any, store),
         cast(Any, llm),
         graph_name="entity-graph",
-        # One report per batch, and no reduce budget for one whole partial.
-        map_budget_tokens=270,
-        reduce_budget_tokens=0,
+    )
+    overhead = retriever.token_counter.count(
+        retriever.map_prompt.format(query="Who leads Acme?", batch_text="")
+    )
+    block = retriever.token_counter.count("Report report:c0:0:\nAlice leads Acme.")
+    retriever.map_budget_tokens = overhead + block
+    retriever.reduce_budget_tokens = global_fakes._envelope_tokens(
+        retriever, "Who leads Acme?", global_fakes.POINT_OMITTED_NOTICE
     )
     result = await retriever.search(
         "Who leads Acme?", community_level=0, random_seed=0, include_graph_evidence=True,
     )
 
-    # The top-ranked partial answers directly; no synthesis ran.
-    assert result.answer == "Alice leads Acme."
-    assert result.graph["provenance"]["retained_batches"] == ["0"]
-    assert result.graph["provenance"]["contributing_reports"] == ["report:c0:0"]
-    assert [call[1] for call in store.expansion_calls] == ["report:c0:0"]
-    assert result.graph["provenance"]["synthesis_included"] is False
-    assert result.graph["nodes"], "the returned batch still expands its report"
-    assert result.context == "[Batch 0] (score: 90)\nAlice leads Acme."
-    assert result.metadata["reduce_partials_used"] == 0
-    assert not any("Partial Answers" in prompt for prompt in llm.prompts)
+    assert result.context == global_fakes.POINT_OMITTED_NOTICE
+    assert result.graph["nodes"] == []
+    assert store.expansion_calls == []
+    assert result.metadata["context_parts_kept"] == 0
+    assert result.metadata["context_parts_dropped"] == 2
 
 
 @pytest.mark.asyncio
 async def test_global_synthesize_false_reports_context_partials():
     map_responses = [
-        json.dumps({"answer": "Alice leads Acme.", "helpfulness": 90, "report_ids": ["report:c0:0"]}),
+        json.dumps({"points": [{"description": "Alice leads Acme.", "score": 90, "report_ids": ["report:c0:0"]}]}),
     ]
     store = GlobalEvidenceStore(global_reports()[:1])
     retriever = GlobalSearchRetriever(
@@ -704,7 +711,7 @@ async def test_global_flag_off_makes_no_expansion_reads():
     retriever = GlobalSearchRetriever(
         cast(Any, store),
         cast(Any, global_fakes.FakeLLM(map_responses=[json.dumps(
-            {"answer": "Alice leads Acme.", "helpfulness": 90, "report_ids": ["report:c0:0"]}
+            {"points": [{"description": "Alice leads Acme.", "score": 90, "report_ids": ["report:c0:0"]}]}
         )])),
         graph_name="entity-graph",
     )

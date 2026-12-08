@@ -57,13 +57,13 @@ and E2E tests can incur costs. External-service failures can make results unstab
 
 | Test area | Real LLM | Real embeddings | Real graph DB | What it proves |
 | --- | ---: | ---: | ---: | --- |
-| `tests/compatibility/` | No | No | No | Public exports, signatures, ingestion, search, and community result contracts. |
+| `tests/compatibility/` | No | No | No | Public exports, signatures, layer rules, ingestion, search, and community contracts. |
 | `tests/extraction/` | No | No | No | JSON parsing, schema validation, chunking, and graph document assembly. |
 | `tests/llm/` | No | No | No | LLM protocol and factory behavior using fake or monkeypatched clients. |
 | `tests/embeddings/` | No | No | No | Embedder protocol and factory behavior using fake or monkeypatched clients. |
 | `tests/test_packaging.py` | No | No | No | Package metadata, the base import boundary, and missing-extra guidance. |
 | `tests/graphdb/neo4j/test_neo4j_entity_resolution.py` | Fake only | Fake only | No | Neo4j entity-resolution strategies and APOC behavior. |
-| `tests/graphdb/neo4j/test_neo4j_index_manager.py` | No | No | No | Neo4j index manager and resolver-wrapper behavior. |
+| `tests/graphdb/neo4j/test_neo4j_index_manager.py` | No | No | No | Neo4j index manager behavior. |
 | `tests/graphdb/neo4j/test_neo4j_store.py` | No | No | No | Neo4j store query construction using fake driver/session objects. |
 | `tests/graphdb/memgraph/` | Fake only | Fake only | No | Memgraph store, index, and entity-resolution behavior using fakes. |
 | `tests/pipelines/test_graph_builder.py` | Fake only | Fake only | No | Pipeline orchestration with fake LLM, fake embedder, fake graph store, and fake writer. |

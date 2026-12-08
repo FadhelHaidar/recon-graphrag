@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from recon_graphrag.embeddings.factory import OllamaEmbeddings, OpenAIEmbeddings
-from recon_graphrag.entity_text import embedder_fingerprint
+from recon_graphrag.models.text import embedder_fingerprint
 
 
 def test_builtin_embedding_model_fingerprints_are_pinned(monkeypatch):

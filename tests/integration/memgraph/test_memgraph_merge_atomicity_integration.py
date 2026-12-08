@@ -7,8 +7,10 @@ from typing import Any, cast
 
 import pytest  # pyright: ignore[reportMissingImports]
 
-from recon_graphrag.graphdb.entity_resolution import _EntityRecord
-from recon_graphrag.graphdb.memgraph.entity_resolution import _MemgraphEntityResolver
+from recon_graphrag.resolution.candidates import _EntityRecord
+from recon_graphrag.resolution.memgraph.resolver import (
+    MemgraphEntityResolver as _MemgraphEntityResolver,
+)
 from tests.integration.database_scenarios import cleanup_graph, entity_count
 from tests.integration.factories import get_memgraph_store
 from tests.integration.support import require_integration_env

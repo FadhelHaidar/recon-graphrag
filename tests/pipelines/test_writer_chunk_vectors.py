@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from typing import cast
 
-from recon_graphrag.entity_text import text_fingerprint
-from recon_graphrag.extraction.types import (
+from recon_graphrag.models.text import text_fingerprint
+from recon_graphrag.models.graph import (
     ChunkRecord,
     DocumentRecord,
     GraphDocument,
 )
 from recon_graphrag.graphdb.base import GraphStore
-from recon_graphrag.pipelines.writer import CypherGraphWriter
+from recon_graphrag.graphdb.writer import CypherGraphWriter
 from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
 
 GRAPH = "entity-graph"

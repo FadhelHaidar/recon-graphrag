@@ -7,7 +7,7 @@ from typing import cast
 
 import pytest
 
-from recon_graphrag.extraction.types import (
+from recon_graphrag.models.graph import (
     ChunkRecord,
     DocumentRecord,
     EntityRecord,
@@ -15,8 +15,8 @@ from recon_graphrag.extraction.types import (
     RelationshipRecord,
 )
 from recon_graphrag.graphdb.base import GraphStore
-from recon_graphrag.pipelines import writer as writer_module
-from recon_graphrag.pipelines.writer import CypherGraphWriter
+from recon_graphrag.graphdb import _writer_helpers as writer_helpers
+from recon_graphrag.graphdb.writer import CypherGraphWriter
 from tests.pipelines.writer_scenarios import (
     FakeGraphStore,
     StatefulFakeGraphStore,
@@ -210,10 +210,10 @@ def _write_rows(store, query_fragment):
 
 def test_reserved_key_test_table_matches_writer_policy():
     expected = {
-        "DocumentRecord.metadata": writer_module._DOCUMENT_METADATA_RESERVED,
-        "ChunkRecord.metadata": writer_module._CHUNK_METADATA_RESERVED,
-        "EntityRecord.properties": writer_module._ENTITY_PROPERTIES_RESERVED,
-        "RelationshipRecord.properties": writer_module._RELATIONSHIP_PROPERTIES_RESERVED,
+        "DocumentRecord.metadata": writer_helpers._DOCUMENT_METADATA_RESERVED,
+        "ChunkRecord.metadata": writer_helpers._CHUNK_METADATA_RESERVED,
+        "EntityRecord.properties": writer_helpers._ENTITY_PROPERTIES_RESERVED,
+        "RelationshipRecord.properties": writer_helpers._RELATIONSHIP_PROPERTIES_RESERVED,
     }
     for record_map, reserved_keys in _MAP_CASES:
         assert len(reserved_keys) == len(set(reserved_keys))

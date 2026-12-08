@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from recon_graphrag.embeddings import ChunkEmbedder
-from recon_graphrag.embeddings.chunks import _normalize
-from recon_graphrag.entity_text import text_fingerprint
+from recon_graphrag.pipelines import ChunkEmbedder
+from recon_graphrag.pipelines.chunk_embedder import _normalize
+from recon_graphrag.models.text import text_fingerprint
 from recon_graphrag.graphdb.base import GraphStore
 
 
@@ -18,7 +18,7 @@ class FakeChunkStore:
         self.graph_names = []
         self.upserts = []
 
-    def get_unembedded_chunks(self, graph_name, limit=500, model_fingerprint=None):
+    def get_unembedded_chunks(self, graph_name, limit=500, model_fingerprint=None, *, exclude_ids=None):
         self.graph_names.append(graph_name)
         batch, self._chunks = self._chunks[:limit], self._chunks[limit:]
         return batch
@@ -35,7 +35,7 @@ class StuckChunkStore:
         self.fetches = 0
         self.upserts = []
 
-    def get_unembedded_chunks(self, graph_name, limit=500, model_fingerprint=None):
+    def get_unembedded_chunks(self, graph_name, limit=500, model_fingerprint=None, *, exclude_ids=None):
         self.fetches += 1
         return list(self._chunks[:limit])
 
@@ -151,7 +151,7 @@ async def test_embed_chunks_excludes_failed_chunks_so_later_batches_make_progres
             self.excluded_history = []
             self.upserts = []
 
-        def _get_unembedded_chunks_excluding(
+        def get_unembedded_chunks(
             self, graph_name, limit=500, model_fingerprint=None, *, exclude_ids=None
         ):
             excluded = set(exclude_ids or [])

@@ -9,14 +9,20 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from recon_graphrag.retrieval.search_global import (
+from recon_graphrag.retrieval._common import (
+    extract_report_json_refs,
+    extract_report_text_refs,
+)
+from recon_graphrag.retrieval._global_helpers import (
     GENERAL_KNOWLEDGE_INSTRUCTION,
     GLOBAL_POINT_RESPONSE_FORMAT,
     POINT_OMITTED_NOTICE,
-    GlobalSearchRetriever,
+    GlobalSearchDiagnostics,
     MapBatch,
     PartialAnswer,
+    pack_point_context,
 )
+from recon_graphrag.retrieval.search_global import GlobalSearchRetriever
 from recon_graphrag.utils import ApproximateTokenCounter
 
 
@@ -31,11 +37,21 @@ def _make_reports(n: int = 5) -> list[dict]:
     ]
 
 
-def _make_map_response(helpfulness: int = 75, answer: str = "Test answer.") -> str:
+def _make_map_response(
+    helpfulness: int = 75,
+    answer: str = "Test answer.",
+    report_ids: tuple[str, ...] = ("report:0:0",),
+) -> str:
+    if helpfulness == 0:
+        return json.dumps({"points": []})
     return json.dumps({
-        "answer": answer,
-        "helpfulness": helpfulness,
-        "report_ids": ["report:0:0"],
+        "points": [
+            {
+                "description": answer,
+                "score": helpfulness,
+                "report_ids": list(report_ids),
+            }
+        ]
     })
 
 
@@ -146,7 +162,7 @@ class FakeLLM:
         self._map_call_count = 0
         self.prompts: list[str] = []
 
-    async def ainvoke(self, prompt):
+    async def ainvoke(self, prompt, **kwargs):
         self.prompts.append(prompt)
         # Distinguish map vs reduce by prompt content
         if "Synthesize" in prompt or "Partial Answers" in prompt:
@@ -202,7 +218,10 @@ class TestCreateBatches:
     def test_multiple_batches_when_budget_small(self):
         store = FakeGraphStore()
         llm = FakeLLM()
-        search = GlobalSearchRetriever(cast(Any, store), cast(Any, llm), map_budget_tokens=300)
+        search = GlobalSearchRetriever(cast(Any, store), cast(Any, llm))
+        overhead = search.token_counter.count(search.map_prompt.format(query="test query", batch_text=""))
+        block = search.token_counter.count("Report report:0:0:\nSummary for community 0.")
+        search.map_budget_tokens = overhead + 2 * block
         reports = _make_reports(5)
         batches = search._create_batches("test query", reports)
         assert len(batches) > 1
@@ -212,20 +231,28 @@ class TestMapPhase:
     @pytest.mark.asyncio
     async def test_map_parses_response(self):
         store = FakeGraphStore()
-        llm = FakeLLM(map_responses=[_make_map_response(helpfulness=80, answer="Nolan directed.")])
+        llm = FakeLLM(
+            map_responses=[
+                _make_map_response(
+                    helpfulness=80, answer="Nolan directed.", report_ids=("r1",)
+                )
+            ]
+        )
         search = GlobalSearchRetriever(cast(Any, store), cast(Any, llm))
         batches = [MapBatch(batch_id="0", report_ids=["r1"], text="content", token_count=100)]
 
         partials = await search._map_phase("Who directed?", batches)
         assert len(partials) == 1
         assert partials[0].helpfulness == 80
-        assert partials[0].answer == "Nolan directed."
+        assert partials[0].points == [
+            {"description": "Nolan directed.", "score": 80, "report_ids": ["r1"]}
+        ]
 
     @pytest.mark.asyncio
     async def test_map_handles_error(self):
         store = FakeGraphStore()
 
-        async def fail(prompt):
+        async def fail(prompt, **kwargs):
             raise RuntimeError("LLM failed")
 
         llm = MagicMock()
@@ -243,14 +270,24 @@ class TestReducePacking:
     def test_packs_every_fitting_partial(self):
         search = GlobalSearchRetriever(cast(Any, FakeGraphStore()), cast(Any, FakeLLM()))
         partials = [
-            PartialAnswer(batch_id="0", answer="Part 1.", helpfulness=80, report_ids=["r1"]),
-            PartialAnswer(batch_id="1", answer="Part 2.", helpfulness=60, report_ids=["r2"]),
+            PartialAnswer(
+                batch_id="0", answer="", helpfulness=80, report_ids=["r1"],
+                points=[{"description": "Part 1.", "score": 80, "report_ids": ["r1"]}],
+            ),
+            PartialAnswer(
+                batch_id="1", answer="", helpfulness=60, report_ids=["r2"],
+                points=[{"description": "Part 2.", "score": 60, "report_ids": ["r2"]}],
+            ),
         ]
 
-        retained, text = search._pack_reduce_partials(partials)
+        text, meta, _ = pack_point_context(
+            "query", partials, GlobalSearchDiagnostics(),
+            counter=search.token_counter, budget=12000,
+        )
 
-        assert [p.batch_id for p in retained] == ["0", "1"]
-        assert text == "[Score 80] Part 1.\n\n[Score 60] Part 2."
+        assert meta["context_parts_kept"] == 2
+        assert "[Score 80] Part 1." in text
+        assert "[Score 60] Part 2." in text
 
     @pytest.mark.asyncio
     async def test_synthesis_sends_packed_text_to_llm(self):
@@ -262,60 +299,6 @@ class TestReducePacking:
         assert answer == "Combined final answer."
         assert "[Score 80] Part 1." in llm.prompts[-1]
 
-    def test_oversized_first_partial_skipped_for_later_smaller_answer(self):
-        search = GlobalSearchRetriever(
-            cast(Any, FakeGraphStore()), cast(Any, FakeLLM()), reduce_budget_tokens=8
-        )
-        partials = [
-            PartialAnswer(
-                batch_id="0", answer="x" * 400, helpfulness=95, report_ids=["r1"]
-            ),
-            PartialAnswer(
-                batch_id="1", answer="small answer", helpfulness=10, report_ids=["r2"]
-            ),
-        ]
-
-        retained, text = search._pack_reduce_partials(partials)
-
-        assert [p.batch_id for p in retained] == ["1"]
-        assert "small answer" in text
-        assert "x" * 400 not in text
-
-    def test_separators_count_against_text_budget(self):
-        partials = [
-            PartialAnswer(batch_id="0", answer="AAAAA", helpfulness=90, report_ids=["r1"]),
-            PartialAnswer(batch_id="1", answer="BBBBB", helpfulness=80, report_ids=["r2"]),
-        ]
-        first_tokens = _tokens("[Score 90] AAAAA")
-        second_tokens = _tokens("[Score 80] BBBBB")
-        search = GlobalSearchRetriever(
-            cast(Any, FakeGraphStore()),
-            cast(Any, FakeLLM()),
-            # Without the separator this budget would keep both partials.
-            reduce_budget_tokens=first_tokens + second_tokens,
-        )
-
-        retained, _ = search._pack_reduce_partials(partials)
-
-        assert [p.batch_id for p in retained] == ["0"]
-
-    def test_exact_text_budget_boundary_keeps_both_partials(self):
-        partials = [
-            PartialAnswer(batch_id="0", answer="AAAA", helpfulness=90, report_ids=["r1"]),
-            PartialAnswer(batch_id="1", answer="BBBB", helpfulness=80, report_ids=["r2"]),
-        ]
-        packed = "[Score 90] AAAA\n\n[Score 80] BBBB"
-        search = GlobalSearchRetriever(
-            cast(Any, FakeGraphStore()),
-            cast(Any, FakeLLM()),
-            reduce_budget_tokens=_tokens(packed),
-        )
-
-        retained, text = search._pack_reduce_partials(partials)
-
-        assert [p.batch_id for p in retained] == ["0", "1"]
-        assert text == packed
-
     @pytest.mark.asyncio
     async def test_general_knowledge_suffix_excluded_from_text_budget(self):
         llm = FakeLLM(reduce_response="Combined final answer.")
@@ -323,17 +306,26 @@ class TestReducePacking:
         search = GlobalSearchRetriever(
             cast(Any, FakeGraphStore()),
             cast(Any, llm),
-            reduce_budget_tokens=_tokens(packed),
         )
+        search.reduce_budget_tokens = _envelope_tokens(search, "query", packed)
         partials = [
-            PartialAnswer(batch_id="0", answer="AAAA", helpfulness=90, report_ids=["r1"]),
-            PartialAnswer(batch_id="1", answer="BBBB", helpfulness=80, report_ids=["r2"]),
+            PartialAnswer(
+                batch_id="0", answer="", helpfulness=90, report_ids=["r1"],
+                points=[{"description": "AAAA", "score": 90, "report_ids": []}],
+            ),
+            PartialAnswer(
+                batch_id="1", answer="", helpfulness=80, report_ids=["r2"],
+                points=[{"description": "BBBB", "score": 80, "report_ids": []}],
+            ),
         ]
 
-        retained, text = search._pack_reduce_partials(partials)
+        text, meta, _ = pack_point_context(
+            "query", partials, GlobalSearchDiagnostics(),
+            counter=search.token_counter, budget=search.reduce_budget_tokens,
+        )
         await search._synthesize("query", text, use_general_knowledge=True)
 
-        assert [p.batch_id for p in retained] == ["0", "1"]
+        assert meta["context_parts_kept"] == 2
         assert GENERAL_KNOWLEDGE_INSTRUCTION in llm.prompts[-1]
 
     @pytest.mark.asyncio
@@ -344,25 +336,22 @@ class TestReducePacking:
         ]
         llm = FakeLLM(
             map_responses=[
-                json.dumps({
-                    "answer": "Alice leads Acme.",
-                    "helpfulness": 90,
-                    "report_ids": ["report:0:0"],
-                }),
-                json.dumps({
-                    "answer": "Bob writes code.",
-                    "helpfulness": 10,
-                    "report_ids": ["report:1:0"],
-                }),
+                _point_payload(_point("Alice leads Acme.", 90, ("report:0:0",))),
+                _point_payload(_point("Bob writes code " + ("detail " * 20), 10, ("report:1:0",))),
             ],
             reduce_response="Final answer.",
         )
         search = GlobalSearchRetriever(
             cast(Any, _ReportFilteringStore(reports)),
             cast(Any, llm),
-            map_budget_tokens=270,
-            reduce_budget_tokens=9,
         )
+        overhead = search.token_counter.count(search.map_prompt.format(query="test query", batch_text=""))
+        block = search.token_counter.count("Report report:0:0:\nSummary for report:0:0.")
+        search.map_budget_tokens = overhead + block
+        expected_context = (
+            f"{POINT_OMITTED_NOTICE}\n\n[Score 90] Alice leads Acme.\nReports: report:0:0"
+        )
+        search.reduce_budget_tokens = _envelope_tokens(search, "test query", expected_context)
 
         result = await search.search("test query", community_level=0, random_seed=0)
 
@@ -372,266 +361,6 @@ class TestReducePacking:
         assert [c.chunk_id for c in result.citations] == ["chunk:person:alice"]
         assert result.metadata["source_report_ids_used"] == 1
         assert result.metadata["reduce_partials_used"] == 1
-
-
-class TestDirectPartialFallback:
-    """No whole partial fits: answer with the top-ranked usable partial.
-
-    Blank and nonstring answers never reach synthesis and never answer.
-    """
-
-    @pytest.mark.asyncio
-    async def test_returns_top_ranked_nonblank_partial_verbatim(self):
-        reports = _make_reports(2)
-        llm = FakeLLM(
-            map_responses=[
-                json.dumps({
-                    "answer": "Second best.",
-                    "helpfulness": 40,
-                    "report_ids": [],
-                    "references": [
-                        {"target_id": "person:bob", "target_type": "entity"}
-                    ],
-                }),
-                json.dumps({
-                    "answer": "   ",
-                    "helpfulness": 90,
-                    "report_ids": [],
-                    "references": [
-                        {"target_id": "person:carol", "target_type": "entity"}
-                    ],
-                }),
-            ],
-            reduce_response="Final answer.",
-        )
-        search = GlobalSearchRetriever(
-            cast(Any, _ReportFilteringStore(reports)),
-            cast(Any, llm),
-            # One report per batch, and no reduce budget for one whole partial.
-            map_budget_tokens=270,
-            reduce_budget_tokens=0,
-        )
-
-        result = await search.search("test query", community_level=0, random_seed=0)
-
-        assert result.answer == "Second best."
-        assert result.context == "[Batch 0] (score: 40)\nSecond best."
-        # Citations and report ids describe the returned batch only.
-        assert [c.chunk_id for c in result.citations] == ["chunk:person:bob"]
-        assert result.metadata["source_report_ids_used"] == 1
-        assert result.metadata["reduce_partials_used"] == 0
-        assert not any("Partial Answers" in prompt for prompt in llm.prompts)
-
-    @pytest.mark.asyncio
-    async def test_returns_highest_ranked_nonblank_partial_without_reducing(self):
-        llm = FakeLLM(
-            map_responses=[
-                json.dumps({"answer": "Third.", "helpfulness": 40, "report_ids": []}),
-                json.dumps({"answer": "Best answer.", "helpfulness": 90, "report_ids": []}),
-                json.dumps({"answer": "Second.", "helpfulness": 70, "report_ids": []}),
-            ],
-            reduce_response="Final answer.",
-        )
-        search = GlobalSearchRetriever(
-            cast(Any, FakeGraphStore(_make_reports(3))),
-            cast(Any, llm),
-            map_budget_tokens=270,
-            reduce_budget_tokens=0,
-        )
-
-        result = await search.search("test query", community_level=0, random_seed=0)
-
-        assert result.answer == "Best answer."
-        assert result.context == "[Batch 1] (score: 90)\nBest answer."
-        assert result.metadata["reduce_partials_used"] == 0
-        assert not any("Partial Answers" in prompt for prompt in llm.prompts)
-
-    @pytest.mark.parametrize("reduce_budget", [0, 12000])
-    @pytest.mark.asyncio
-    async def test_all_blank_partials_return_no_evidence_answer(self, reduce_budget):
-        llm = FakeLLM(
-            map_responses=[
-                json.dumps({"answer": "", "helpfulness": 90, "report_ids": []}),
-                json.dumps({"answer": "   ", "helpfulness": 80, "report_ids": []}),
-            ],
-            reduce_response="Final answer.",
-        )
-        search = GlobalSearchRetriever(
-            cast(Any, FakeGraphStore(_make_reports(2))),
-            cast(Any, llm),
-            map_budget_tokens=270,
-            reduce_budget_tokens=reduce_budget,
-        )
-
-        result = await search.search(
-            "test query", community_level=0, random_seed=0, include_graph_evidence=True
-        )
-
-        assert result.answer == "No relevant information found in community reports."
-        assert result.context == ""
-        assert result.citations == []
-        assert result.graph == {}
-        assert result.metadata["reduce_partials_used"] == 0
-        assert not any("Partial Answers" in prompt for prompt in llm.prompts)
-
-    @pytest.mark.asyncio
-    async def test_blank_partial_with_sufficient_budget_never_reduces(self):
-        llm = FakeLLM(
-            map_responses=[_make_map_response(helpfulness=80, answer="   ")],
-            reduce_response="Final answer.",
-        )
-        search = GlobalSearchRetriever(
-            cast(Any, FakeGraphStore(_make_reports(1))),
-            cast(Any, llm),
-            # The formatted blank partial would fit this budget.
-            reduce_budget_tokens=12000,
-        )
-
-        result = await search.search(
-            "test query", community_level=0, random_seed=0, include_graph_evidence=True
-        )
-
-        assert result.answer == "No relevant information found in community reports."
-        assert result.context == ""
-        assert result.citations == []
-        assert result.graph == {}
-        assert result.metadata["reduce_partials_used"] == 0
-        assert not any("Partial Answers" in prompt for prompt in llm.prompts)
-
-    @pytest.mark.asyncio
-    async def test_oversized_valid_partial_returned_verbatim_when_blank_fits(self):
-        budget = _tokens("[Score 90]    ")
-        assert budget < _tokens("[Score 80] Part 1.")
-        llm = FakeLLM(
-            map_responses=[
-                _make_map_response(helpfulness=80, answer="Part 1."),
-                _make_map_response(helpfulness=90, answer="   "),
-            ],
-            reduce_response="Final answer.",
-        )
-        search = GlobalSearchRetriever(
-            cast(Any, FakeGraphStore(_make_reports(2))),
-            cast(Any, llm),
-            map_budget_tokens=270,
-            reduce_budget_tokens=budget,
-        )
-
-        result = await search.search("test query", community_level=0, random_seed=0)
-
-        assert result.answer == "Part 1."
-        assert result.context == "[Batch 0] (score: 80)\nPart 1."
-        assert result.metadata["reduce_partials_used"] == 0
-        assert not any("Partial Answers" in prompt for prompt in llm.prompts)
-
-    @pytest.mark.parametrize(
-        "bad_answer", [None, 42, ["text"]], ids=["null", "number", "list"]
-    )
-    @pytest.mark.asyncio
-    async def test_higher_ranked_nonstring_answer_falls_back_to_valid_partial(
-        self, bad_answer
-    ):
-        reports = _make_reports(2)
-        llm = FakeLLM(
-            map_responses=[
-                json.dumps({
-                    "answer": "Bob writes code.",
-                    "helpfulness": 10,
-                    "report_ids": [],
-                    "references": [
-                        {"target_id": "person:bob", "target_type": "entity"}
-                    ],
-                }),
-                json.dumps({
-                    "answer": bad_answer,
-                    "helpfulness": 90,
-                    "report_ids": [],
-                    "references": [
-                        {"target_id": "person:carol", "target_type": "entity"}
-                    ],
-                }),
-            ],
-            reduce_response="Final answer.",
-        )
-        search = GlobalSearchRetriever(
-            cast(Any, _ReportFilteringStore(reports)),
-            cast(Any, llm),
-            map_budget_tokens=270,
-            reduce_budget_tokens=0,
-        )
-
-        result = await search.search("test query", community_level=0, random_seed=0)
-
-        assert result.answer == "Bob writes code."
-        assert result.context == "[Batch 0] (score: 10)\nBob writes code."
-        # Evidence comes from the returned batch only.
-        assert [c.chunk_id for c in result.citations] == ["chunk:person:bob"]
-        assert result.metadata["reduce_partials_used"] == 0
-        assert not any("Partial Answers" in prompt for prompt in llm.prompts)
-
-    @pytest.mark.asyncio
-    async def test_nonstring_answer_excluded_before_packing(self):
-        llm = FakeLLM(
-            map_responses=[
-                json.dumps({"answer": "Bob writes code.", "helpfulness": 10, "report_ids": []}),
-                json.dumps({"answer": None, "helpfulness": 90, "report_ids": []}),
-            ],
-            reduce_response="Final answer.",
-        )
-        search = GlobalSearchRetriever(
-            cast(Any, FakeGraphStore(_make_reports(2))),
-            cast(Any, llm),
-            map_budget_tokens=270,
-            # Both formatted partials would fit this budget.
-            reduce_budget_tokens=12000,
-        )
-
-        result = await search.search("test query", community_level=0, random_seed=0)
-
-        assert result.answer == "Final answer."
-        assert "[Score 10] Bob writes code." in llm.prompts[-1]
-        assert "[Score 90]" not in llm.prompts[-1]
-        assert result.context == "[Batch 0] (score: 10)\nBob writes code."
-        assert result.metadata["reduce_partials_used"] == 1
-
-    @pytest.mark.asyncio
-    async def test_budget_failure_does_not_activate_general_knowledge(self):
-        llm = FakeLLM(
-            map_responses=[_make_map_response(helpfulness=80, answer="Part 1.")],
-            reduce_response="Final answer.",
-        )
-        search = GlobalSearchRetriever(
-            cast(Any, FakeGraphStore(_make_reports(1))),
-            cast(Any, llm),
-            reduce_budget_tokens=0,
-            allow_general_knowledge=True,
-        )
-
-        result = await search.search("test query", community_level=0, random_seed=0)
-
-        assert result.answer == "Part 1."
-        assert not any(
-            GENERAL_KNOWLEDGE_INSTRUCTION in prompt for prompt in llm.prompts
-        )
-        assert not any("Partial Answers" in prompt for prompt in llm.prompts)
-
-    @pytest.mark.asyncio
-    async def test_opted_in_general_knowledge_still_synthesizes_without_evidence(self):
-        llm = FakeLLM(
-            map_responses=[_make_map_response(helpfulness=0, answer="No info.")],
-            reduce_response="General answer.",
-        )
-        search = GlobalSearchRetriever(
-            cast(Any, FakeGraphStore(_make_reports(1))),
-            cast(Any, llm),
-            reduce_budget_tokens=0,
-            allow_general_knowledge=True,
-        )
-
-        result = await search.search("test query", community_level=0, random_seed=0)
-
-        assert result.answer == "General answer."
-        assert GENERAL_KNOWLEDGE_INSTRUCTION in llm.prompts[-1]
-        assert result.metadata["reduce_partials_used"] == 0
 
 
 class TestFullSearch:
@@ -655,21 +384,15 @@ class TestFullSearch:
         assert result.citations == []
 
     @pytest.mark.asyncio
-    async def test_search_resolves_only_explicit_map_references(self):
-        reports = _make_reports(1)
-        store = FakeGraphStore(reports)
+    async def test_search_resolves_only_retained_point_report_references(self):
+        reports = [
+            _make_report_with_json_ref("report:0:0", "person:alice"),
+            _make_report_with_json_ref("report:1:0", "person:bob"),
+        ]
+        store = _ReportFilteringStore(reports)
         llm = FakeLLM(
             map_responses=[
-                json.dumps(
-                    {
-                        "answer": "Alice is relevant.",
-                        "helpfulness": 80,
-                        "report_ids": ["report:0:0"],
-                        "references": [
-                            {"target_id": "person:alice", "target_type": "entity"}
-                        ],
-                    }
-                )
+                _point_payload(_point("Alice is relevant.", 80, ("report:0:0",)))
             ],
             reduce_response="Final synthesized answer.",
         )
@@ -677,9 +400,7 @@ class TestFullSearch:
 
         result = await search.search("test query", community_level=0, random_seed=42)
 
-        assert len(result.citations) == 1
-        assert result.citations[0].chunk_id == "chunk:1"
-        assert store.resolve_calls == [("entity-graph", ["chunk:1"])]
+        assert [c.chunk_id for c in result.citations] == ["chunk:person:alice"]
 
     @pytest.mark.asyncio
     async def test_search_requires_level(self):
@@ -714,73 +435,6 @@ class TestFullSearch:
         search = GlobalSearchRetriever(cast(Any, store), cast(Any, llm))
         result = await search.search("query", community_level=0)
         assert "No relevant" in result.answer
-
-
-class TestParseMapResponse:
-    def test_parse_valid_json(self):
-        store = FakeGraphStore()
-        llm = FakeLLM()
-        search = GlobalSearchRetriever(cast(Any, store), cast(Any, llm))
-        data = search._parse_map_response(_make_map_response(helpfulness=85))
-        assert data["helpfulness"] == 85
-
-    def test_parse_strips_fences(self):
-        store = FakeGraphStore()
-        llm = FakeLLM()
-        search = GlobalSearchRetriever(cast(Any, store), cast(Any, llm))
-        fenced = f"```json\n{_make_map_response()}\n```"
-        data = search._parse_map_response(fenced)
-        assert "answer" in data
-
-    def test_parse_extracts_json_from_wrapped_response(self):
-        store = FakeGraphStore()
-        llm = FakeLLM()
-        search = GlobalSearchRetriever(cast(Any, store), cast(Any, llm))
-        wrapped = f"Here is the JSON:\n{_make_map_response(helpfulness=80)}\nThanks."
-        data = search._parse_map_response(wrapped)
-        assert data["helpfulness"] == 80
-
-    def test_parse_accepts_numeric_string_score(self):
-        store = FakeGraphStore()
-        llm = FakeLLM()
-        search = GlobalSearchRetriever(cast(Any, store), cast(Any, llm))
-        data = search._parse_map_response(json.dumps({"answer": "x", "helpfulness": "70"}))
-        assert data["helpfulness"] == 70
-
-    def test_parse_clamps_invalid_score(self):
-        store = FakeGraphStore()
-        llm = FakeLLM()
-        search = GlobalSearchRetriever(cast(Any, store), cast(Any, llm))
-        data = search._parse_map_response(json.dumps({"answer": "x", "helpfulness": 150}))
-        assert data["helpfulness"] == 0
-
-    def test_parse_clamps_negative_score(self):
-        store = FakeGraphStore()
-        llm = FakeLLM()
-        search = GlobalSearchRetriever(cast(Any, store), cast(Any, llm))
-        data = search._parse_map_response(json.dumps({"answer": "x", "helpfulness": -5}))
-        assert data["helpfulness"] == 0
-
-    def test_parse_keeps_only_valid_references(self):
-        store = FakeGraphStore()
-        llm = FakeLLM()
-        search = GlobalSearchRetriever(cast(Any, store), cast(Any, llm))
-        data = search._parse_map_response(
-            json.dumps(
-                {
-                    "answer": "x",
-                    "helpfulness": 50,
-                    "references": [
-                        {"target_id": "person:alice", "target_type": "entity"},
-                        {"target_id": "bad", "target_type": "unsupported"},
-                        {"target_type": "entity"},
-                    ],
-                }
-            )
-        )
-        assert data["references"] == [
-            {"target_id": "person:alice", "target_type": "entity"}
-        ]
 
 
 class TestResolveUsedReportIds:
@@ -868,7 +522,7 @@ class TestExtractReportJsonRefs:
                 }
             ]
         })
-        refs = GlobalSearchRetriever._extract_report_json_refs(report_json)
+        refs = extract_report_json_refs(report_json)
         assert refs == [{"target_id": "person:alice", "target_type": "entity"}]
 
     def test_ignores_unsupported_types(self):
@@ -882,18 +536,18 @@ class TestExtractReportJsonRefs:
                 }
             ]
         })
-        refs = GlobalSearchRetriever._extract_report_json_refs(report_json)
+        refs = extract_report_json_refs(report_json)
         assert refs == [{"target_id": "person:alice", "target_type": "entity"}]
 
     def test_raises_on_invalid_json(self):
         with pytest.raises(ValueError):
-            GlobalSearchRetriever._extract_report_json_refs("not json")
+            extract_report_json_refs("not json")
 
 
 class TestExtractReportTextRefs:
     def test_extracts_refs_with_colon_in_target_id(self):
         text = "Summary [refs: entity:product:a, claim:claim:123]"
-        refs = GlobalSearchRetriever._extract_report_text_refs(text)
+        refs = extract_report_text_refs(text)
         assert refs == [
             {"target_id": "product:a", "target_type": "entity"},
             {"target_id": "claim:123", "target_type": "claim"},
@@ -901,12 +555,12 @@ class TestExtractReportTextRefs:
 
     def test_ignores_arbitrary_prose(self):
         text = "This mentions entity:foo but has no [refs: ...] block."
-        refs = GlobalSearchRetriever._extract_report_text_refs(text)
+        refs = extract_report_text_refs(text)
         assert refs == []
 
     def test_ignores_unsupported_types(self):
         text = "Summary [refs: entity:alice, unsupported:bad]"
-        refs = GlobalSearchRetriever._extract_report_text_refs(text)
+        refs = extract_report_text_refs(text)
         assert refs == [{"target_id": "alice", "target_type": "entity"}]
 
 
@@ -917,11 +571,7 @@ class TestSourceResolution:
         store = FakeGraphStore(reports)
         llm = FakeLLM(
             map_responses=[
-                json.dumps({
-                    "answer": "Alice is relevant.",
-                    "helpfulness": 80,
-                    "report_ids": ["report:0:0"],
-                })
+                _point_payload(_point("Alice is relevant.", 80, ("report:0:0",)))
             ],
             reduce_response="Final answer.",
         )
@@ -940,11 +590,7 @@ class TestSourceResolution:
         store = FakeGraphStore(reports)
         llm = FakeLLM(
             map_responses=[
-                json.dumps({
-                    "answer": "Bob is relevant.",
-                    "helpfulness": 80,
-                    "report_ids": ["report:0:0"],
-                })
+                _point_payload(_point("Bob is relevant.", 80, ("report:0:0",)))
             ],
             reduce_response="Final answer.",
         )
@@ -956,38 +602,12 @@ class TestSourceResolution:
         assert result.metadata["source_references_extracted"] == 1
 
     @pytest.mark.asyncio
-    async def test_search_falls_back_to_batch_report_ids(self):
+    async def test_search_combines_and_dedupes_report_refs(self):
         reports = [_make_report_with_json_ref("report:0:0", "person:alice")]
         store = FakeGraphStore(reports)
         llm = FakeLLM(
             map_responses=[
-                json.dumps({
-                    "answer": "Alice is relevant.",
-                    "helpfulness": 80,
-                })
-            ],
-            reduce_response="Final answer.",
-        )
-        search = GlobalSearchRetriever(cast(Any, store), cast(Any, llm))
-        result = await search.search("test query", community_level=0, random_seed=42)
-
-        assert len(result.citations) == 1
-        assert result.metadata["source_report_ids_used"] == 1
-
-    @pytest.mark.asyncio
-    async def test_search_combines_and_dedupes_map_and_report_refs(self):
-        reports = [_make_report_with_json_ref("report:0:0", "person:alice")]
-        store = FakeGraphStore(reports)
-        llm = FakeLLM(
-            map_responses=[
-                json.dumps({
-                    "answer": "Alice is relevant.",
-                    "helpfulness": 80,
-                    "report_ids": ["report:0:0"],
-                    "references": [
-                        {"target_id": "person:alice", "target_type": "entity"}
-                    ],
-                })
+                _point_payload(_point("Alice is relevant.", 80, ("report:0:0",)))
             ],
             reduce_response="Final answer.",
         )
@@ -1010,21 +630,14 @@ class TestSourceResolution:
         store = FakeGraphStore(reports)
         llm = FakeLLM(
             map_responses=[
-                json.dumps({
-                    "answer": "Alice is relevant.",
-                    "helpfulness": 80,
-                    "report_ids": ["report:0:0"],
-                    "references": [
-                        {"target_id": "person:alice", "target_type": "entity"}
-                    ],
-                })
+                _point_payload(_point("Alice is relevant.", 80, ("report:0:0",)))
             ],
             reduce_response="Final answer.",
         )
         search = GlobalSearchRetriever(cast(Any, store), cast(Any, llm))
         result = await search.search("test query", community_level=0, random_seed=42)
 
-        assert len(result.citations) == 1
+        assert result.citations == []
         assert any(
             "reference extraction failed" in e
             for e in result.metadata["source_resolution_errors"]
@@ -1040,11 +653,7 @@ class TestSourceResolution:
         store = RaisingGraphStore(reports)
         llm = FakeLLM(
             map_responses=[
-                json.dumps({
-                    "answer": "Alice is relevant.",
-                    "helpfulness": 80,
-                    "report_ids": ["report:0:0"],
-                })
+                _point_payload(_point("Alice is relevant.", 80, ("report:0:0",)))
             ],
             reduce_response="Final answer.",
         )
@@ -1056,29 +665,6 @@ class TestSourceResolution:
             "citation resolution failed" in e
             for e in result.metadata["source_resolution_errors"]
         )
-
-
-class TestParseMapResponseEdgeCases:
-    def test_parse_missing_helpfulness_defaults_to_zero(self):
-        store = FakeGraphStore()
-        llm = FakeLLM()
-        search = GlobalSearchRetriever(cast(Any, store), cast(Any, llm))
-        data = search._parse_map_response(json.dumps({"answer": "some answer"}))
-        assert data["helpfulness"] == 0
-
-    def test_parse_non_numeric_helpfulness_defaults_to_zero(self):
-        store = FakeGraphStore()
-        llm = FakeLLM()
-        search = GlobalSearchRetriever(cast(Any, store), cast(Any, llm))
-        data = search._parse_map_response(json.dumps({"answer": "x", "helpfulness": "high"}))
-        assert data["helpfulness"] == 0
-
-    def test_parse_missing_answer_defaults_to_empty(self):
-        store = FakeGraphStore()
-        llm = FakeLLM()
-        search = GlobalSearchRetriever(cast(Any, store), cast(Any, llm))
-        data = search._parse_map_response(json.dumps({"helpfulness": 50}))
-        assert data.get("answer", "") == ""
 
 
 class TestSynthesizeResponse:
@@ -1117,14 +703,7 @@ class TestSynthesizeResponse:
         store = FakeGraphStore(reports)
         llm = FakeLLM(
             map_responses=[
-                json.dumps({
-                    "answer": "Alice is relevant.",
-                    "helpfulness": 80,
-                    "report_ids": ["report:0:0"],
-                    "references": [
-                        {"target_id": "person:alice", "target_type": "entity"}
-                    ],
-                })
+                _point_payload(_point("Alice is relevant.", 80, ("report:0:0",)))
             ],
             reduce_response="Final answer.",
         )
@@ -1182,16 +761,16 @@ class CapturingLLM(FakeLLM):
         self.max_active = 0
         self.max_tasks = 0
 
-    async def ainvoke(self, prompt):
+    async def ainvoke(self, prompt, **kwargs):
         if "Synthesize" in prompt or "Partial Answers" in prompt:
-            return await super().ainvoke(prompt)
+            return await super().ainvoke(prompt, **kwargs)
         self.map_prompts.append(prompt)
         self.active += 1
         self.max_active = max(self.max_active, self.active)
         self.max_tasks = max(self.max_tasks, len(asyncio.all_tasks()))
         try:
             await asyncio.sleep(0)
-            return await super().ainvoke(prompt)
+            return await super().ainvoke(prompt, **kwargs)
         finally:
             self.active -= 1
 
@@ -1217,7 +796,10 @@ class TestWholeQueryLimits:
         assert [r["id"] for r in rows] == ["report:0:0", "report:1:0"]
 
     def test_max_map_calls_stops_batch_construction(self):
-        search = GlobalSearchRetriever(cast(Any, FakeGraphStore()), cast(Any, FakeLLM()), map_budget_tokens=300)
+        search = GlobalSearchRetriever(cast(Any, FakeGraphStore()), cast(Any, FakeLLM()))
+        overhead = search.token_counter.count(search.map_prompt.format(query="q", batch_text=""))
+        block = search.token_counter.count("Report report:0:0:\nSummary for community 0.")
+        search.map_budget_tokens = overhead + 3 * block
         reports = _make_reports(20)
 
         unbounded = search._create_batches("q", reports)
@@ -1229,7 +811,10 @@ class TestWholeQueryLimits:
         assert bounded == unbounded[:2]
 
     def test_max_map_tokens_stops_batch_construction(self):
-        search = GlobalSearchRetriever(cast(Any, FakeGraphStore()), cast(Any, FakeLLM()), map_budget_tokens=300)
+        search = GlobalSearchRetriever(cast(Any, FakeGraphStore()), cast(Any, FakeLLM()))
+        overhead = search.token_counter.count(search.map_prompt.format(query="q", batch_text=""))
+        block = search.token_counter.count("Report report:0:0:\nSummary for community 0.")
+        search.map_budget_tokens = overhead + 3 * block
         reports = _make_reports(20)
 
         unbounded = search._create_batches("q", reports)
@@ -1256,7 +841,10 @@ class TestWholeQueryLimits:
     @pytest.mark.asyncio
     async def test_search_counts_actual_map_prompts_with_repeated_overhead(self):
         llm = CapturingLLM()
-        search = GlobalSearchRetriever(cast(Any, FakeGraphStore(_make_reports(20))), cast(Any, llm), map_budget_tokens=300,)
+        search = GlobalSearchRetriever(cast(Any, FakeGraphStore(_make_reports(20))), cast(Any, llm))
+        overhead = search.token_counter.count(search.map_prompt.format(query="q", batch_text=""))
+        block = search.token_counter.count("Report report:0:0:\nSummary for community 0.")
+        search.map_budget_tokens = overhead + 3 * block
         batches = search._create_batches("q", _make_reports(20))
         search.max_map_tokens = sum(
             search.token_counter.count(search.map_prompt.format(query="q", batch_text=b.text))
@@ -1295,7 +883,10 @@ class TestWholeQueryLimits:
 
         async def run() -> list[str]:
             llm = CapturingLLM()
-            search = GlobalSearchRetriever(cast(Any, FakeGraphStore(reports)), cast(Any, llm), map_budget_tokens=300, max_map_calls=2)
+            search = GlobalSearchRetriever(cast(Any, FakeGraphStore(reports)), cast(Any, llm), max_map_calls=2)
+            overhead = search.token_counter.count(search.map_prompt.format(query="q", batch_text=""))
+            block = search.token_counter.count("Report report:0:0:\nSummary for community 0.")
+            search.map_budget_tokens = overhead + 3 * block
             await search.search("q", community_level=0, random_seed=42)
             return llm.map_prompts
 
@@ -1379,7 +970,6 @@ def _two_batch_search(
     retriever = GlobalSearchRetriever(
         cast(Any, FakeGraphStore(reports)),
         cast(Any, llm),
-        map_strategy="scored_points",
         **kwargs,
     )
     overhead = retriever.token_counter.count(
@@ -1391,38 +981,53 @@ def _two_batch_search(
 
 
 class TestScoredPointStrategy:
-    def test_unknown_map_strategy_rejected(self):
-        with pytest.raises(ValueError, match="map_strategy"):
-            GlobalSearchRetriever(
-                cast(Any, FakeGraphStore()),
-                cast(Any, PointLLM(_point_payload())),
-                map_strategy="points",
-            )
-
     @pytest.mark.asyncio
-    async def test_synthesized_search_rejected_before_io(self):
+    async def test_synthesized_search_supported_with_scored_points(self):
+        llm = PointLLM([_point_payload(_point("Alice leads Acme.", 90, ("report:0:0",))), "Synthesized answer."])
         search = GlobalSearchRetriever(
-            cast(Any, NoIoStore()),
-            cast(Any, PointLLM(_point_payload())),
-            map_strategy="scored_points",
+            cast(Any, FakeGraphStore(_make_reports(1))),
+            cast(Any, llm),
         )
 
-        with pytest.raises(ValueError, match="synthesize_response=False"):
-            await search.search("q", community_level=0)
+        result = await search.search("q", community_level=0)
+
+        assert result.answer == "Synthesized answer."
+        assert "[Score 90] Alice leads Acme." in result.context
+        assert result.metadata["reduce_partials_used"] == 1
+        assert len(llm.calls) == 2
 
     @pytest.mark.asyncio
-    async def test_adapter_without_structured_output_rejected_before_io(self):
+    async def test_adapter_without_structured_output_uses_plain_json_fallback(self):
         class Unstructured(PointLLM):
             supports_structured_output = False
 
+        fenced = f"```json\n{_point_payload(_point('Fallback point', 75, ('report:0:0',)))}\n```"
+        llm = Unstructured(fenced)
         search = GlobalSearchRetriever(
-            cast(Any, NoIoStore()),
-            cast(Any, Unstructured(_point_payload())),
-            map_strategy="scored_points",
+            cast(Any, FakeGraphStore(_make_reports(1))),
+            cast(Any, llm),
         )
 
-        with pytest.raises(ValueError, match="structured output"):
-            await search.search("q", community_level=0, synthesize_response=False)
+        result = await search.search("q", community_level=0, synthesize_response=False)
+
+        assert llm.calls[0]["kwargs"] == {}
+        assert "Fallback point" in result.context
+        assert result.metadata["map_succeeded"] == 1
+
+    @pytest.mark.asyncio
+    async def test_allow_general_knowledge_runs_reduce_when_all_points_empty(self):
+        llm = PointLLM([_point_payload(), "General knowledge synthesis."])
+        search = GlobalSearchRetriever(
+            cast(Any, FakeGraphStore(_make_reports(1))),
+            cast(Any, llm),
+            allow_general_knowledge=True,
+        )
+
+        result = await search.search("q", community_level=0)
+
+        assert result.answer == "General knowledge synthesis."
+        assert GENERAL_KNOWLEDGE_INSTRUCTION in llm.calls[-1]["prompt"]
+        assert result.metadata["reduce_partials_used"] == 0
 
     @pytest.mark.asyncio
     async def test_adapter_with_unknown_capability_is_allowed(self):
@@ -1432,7 +1037,6 @@ class TestScoredPointStrategy:
         search = GlobalSearchRetriever(
             cast(Any, FakeGraphStore(_make_reports(1))),
             cast(Any, llm),
-            map_strategy="scored_points",
         )
 
         result = await search.search(
@@ -1443,25 +1047,17 @@ class TestScoredPointStrategy:
         assert result.metadata["map_succeeded"] == 1
 
     @pytest.mark.asyncio
-    async def test_strict_schema_request_kwargs_only_in_point_mode(self):
+    async def test_strict_schema_request_kwargs_in_point_mode(self):
         point_llm = PointLLM(_point_payload(_point()))
         point_search = GlobalSearchRetriever(
             cast(Any, FakeGraphStore(_make_reports(1))),
             cast(Any, point_llm),
-            map_strategy="scored_points",
         )
         await point_search.search("q", community_level=0, synthesize_response=False)
-
-        legacy_llm = PointLLM(_make_map_response())
-        legacy_search = GlobalSearchRetriever(
-            cast(Any, FakeGraphStore(_make_reports(1))), cast(Any, legacy_llm)
-        )
-        await legacy_search.search("q", community_level=0)
 
         assert point_llm.calls[0]["kwargs"] == {
             "response_format": GLOBAL_POINT_RESPONSE_FORMAT
         }
-        assert legacy_llm.calls[0]["kwargs"] == {}
 
     @pytest.mark.asyncio
     async def test_point_prompt_used_by_default_and_custom_prompt_respected(self):
@@ -1469,7 +1065,6 @@ class TestScoredPointStrategy:
         search = GlobalSearchRetriever(
             cast(Any, FakeGraphStore(_make_reports(1))),
             cast(Any, llm),
-            map_strategy="scored_points",
         )
         await search.search("q", community_level=0, synthesize_response=False)
 
@@ -1481,7 +1076,6 @@ class TestScoredPointStrategy:
         custom_search = GlobalSearchRetriever(
             cast(Any, FakeGraphStore(_make_reports(1))),
             cast(Any, custom),
-            map_strategy="scored_points",
             map_prompt="CUSTOM {query}\n{batch_text}",
         )
         await custom_search.search("q", community_level=0, synthesize_response=False)
@@ -1499,7 +1093,6 @@ class TestScoredPointStrategy:
         search = GlobalSearchRetriever(
             cast(Any, FakeGraphStore(reports)),
             cast(Any, llm),
-            map_strategy="scored_points",
         )
 
         await search.search(
@@ -1529,7 +1122,6 @@ class TestScoredPointStrategy:
         search = GlobalSearchRetriever(
             cast(Any, FakeGraphStore(reports)),
             cast(Any, llm),
-            map_strategy="scored_points",
         )
 
         result = await search.search(
@@ -1601,7 +1193,6 @@ class TestScoredPointStrategy:
         search = GlobalSearchRetriever(
             cast(Any, FakeGraphStore(_make_reports(1))),
             cast(Any, llm),
-            map_strategy="scored_points",
         )
 
         result = await search.search(
@@ -1625,7 +1216,6 @@ class TestScoredPointStrategy:
         search = GlobalSearchRetriever(
             cast(Any, FakeGraphStore(_make_reports(1))),
             cast(Any, llm),
-            map_strategy="scored_points",
             reduce_budget_tokens=150,
         )
 
@@ -1654,7 +1244,7 @@ class TestScoredPointStrategy:
             _point("Alice leads Acme.", 80, ("report:0:0",)),
         ))
         search = GlobalSearchRetriever(
-            cast(Any, store), cast(Any, llm), map_strategy="scored_points"
+            cast(Any, store), cast(Any, llm)
         )
         context = POINT_OMITTED_NOTICE
         if keep_small:
@@ -1681,7 +1271,6 @@ class TestScoredPointStrategy:
         search = GlobalSearchRetriever(
             cast(Any, FakeGraphStore(_make_reports(1))),
             cast(Any, llm),
-            map_strategy="scored_points",
             reduce_budget_tokens=1,
         )
 
@@ -1694,7 +1283,6 @@ class TestScoredPointStrategy:
         search = GlobalSearchRetriever(
             cast(Any, FakeGraphStore(_make_reports(1))),
             cast(Any, llm),
-            map_strategy="scored_points",
             reduce_budget_tokens=80,
         )
 
@@ -1711,7 +1299,6 @@ class TestScoredPointStrategy:
         search = GlobalSearchRetriever(
             cast(Any, FakeGraphStore(_make_reports(1))),
             cast(Any, llm),
-            map_strategy="scored_points",
         )
 
         with caplog.at_level("WARNING"):
@@ -1735,7 +1322,6 @@ class TestScoredPointStrategy:
         search = GlobalSearchRetriever(
             cast(Any, FakeGraphStore(_make_reports(1))),
             cast(Any, llm),
-            map_strategy="scored_points",
         )
 
         with caplog.at_level("WARNING"):
@@ -1755,7 +1341,6 @@ class TestScoredPointStrategy:
             search = GlobalSearchRetriever(
                 cast(Any, FakeGraphStore(_make_reports(1))),
                 cast(Any, llm),
-                map_strategy="scored_points",
             )
             with caplog.at_level("WARNING"):
                 result = await search.search(
@@ -1797,7 +1382,6 @@ class TestScoredPointStrategy:
         search = GlobalSearchRetriever(
             cast(Any, FakeGraphStore(_make_reports(1))),
             cast(Any, llm),
-            map_strategy="scored_points",
         )
 
         result = await search.search(
@@ -1823,7 +1407,7 @@ class TestScoredPointStrategy:
         reports = [_make_report_with_json_ref("report:0:0", "person:alice")]
         llm = PointLLM(_point_payload(_point("point from batch", 90, report_ids)))
         search = GlobalSearchRetriever(
-            cast(Any, _ReportFilteringStore(reports)), cast(Any, llm), map_strategy="scored_points"
+            cast(Any, _ReportFilteringStore(reports)), cast(Any, llm)
         )
 
         result = await search.search("q", community_level=0, synthesize_response=False)
