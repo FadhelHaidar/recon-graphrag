@@ -142,6 +142,13 @@ class _ReportFilteringStore(FakeGraphStore):
 
     def execute_query(self, query, params=None):
         params = params or {}
+        if "keys" in params:
+            wanted_keys = {(item["level"], str(item["id"])) for item in params["keys"]}
+            return [
+                dict(r)
+                for r in self._reports
+                if (r.get("level"), str(r.get("id"))) in wanted_keys
+            ]
         if "report_ids" in params:
             wanted = set(params["report_ids"])
             return [dict(r) for r in self._reports if r.get("id") in wanted]
@@ -1433,3 +1440,134 @@ class TestScoredPointStrategy:
         assert meta["context_parts_available"] == 4
         assert meta["context_parts_kept"] == 4
         assert meta["context_warnings"] == []
+
+
+class TestAlignmentAndFormattingOptimizations:
+    @pytest.mark.asyncio
+    async def test_default_search_uses_static_coarsest_level(self):
+        reports = [
+            {"id": "r0", "level": 0, "report_text": "Coarsest summary."},
+            {"id": "r1", "level": 1, "report_text": "Finer summary."},
+        ]
+        llm = FakeLLM(
+            map_responses=[_point_payload(_point("Coarse point.", 80, ("r0",)))],
+            reduce_response="Static coarsest answer.",
+        )
+        search = GlobalSearchRetriever(cast(Any, FakeGraphStore(reports)), cast(Any, llm))
+
+        result = await search.search("What are the main themes?")
+
+        map_prompts = [p for p in llm.prompts if "## Community Reports" in p]
+        assert result.metadata["selection_mode"] == "static"
+        assert result.metadata["selected_level"] == 0
+        assert len(map_prompts) == 1
+        assert "Report r0:" in map_prompts[0]
+        assert "Report r1:" not in map_prompts[0]
+
+    @pytest.mark.asyncio
+    async def test_map_prompt_strips_inline_refs_while_preserving_citations(self):
+        reports = [
+            {
+                "id": "report:0:0",
+                "level": 0,
+                "report_text": (
+                    "Alice leads Acme [refs: entity:person:alice]. "
+                    "Extra detail [refs: claim:c1]."
+                ),
+            }
+        ]
+        store = _ReportFilteringStore(reports)
+        llm = FakeLLM(
+            map_responses=[_point_payload(_point("Alice leads Acme.", 85, ("report:0:0",)))],
+            reduce_response="Final answer.",
+        )
+        search = GlobalSearchRetriever(cast(Any, store), cast(Any, llm))
+
+        result = await search.search("Who leads Acme?", community_level=0)
+
+        map_prompts = [p for p in llm.prompts if "## Community Reports" in p]
+        assert "[refs:" not in map_prompts[0]
+        assert "Alice leads Acme. Extra detail." in map_prompts[0]
+        assert [c.chunk_id for c in result.citations] == ["chunk:person:alice", "chunk:claim:1"]
+
+    @pytest.mark.asyncio
+    async def test_map_prompt_formats_rating_below_header_and_supports_summary_fallback(self):
+        reports = [
+            {
+                "id": "r0",
+                "level": 0,
+                "summary": "Short summary [refs: entity:e1].",
+                "report_text": "Long report body.",
+                "rating": 8.5,
+            },
+            {
+                "id": "r1",
+                "level": 0,
+                "summary": "",
+                "report_text": "Fallback report body [refs: entity:e2].",
+                "rating": 4.0,
+            },
+        ]
+        llm = FakeLLM(
+            map_responses=[_point_payload(_point("Summary point.", 75, ("r0",)))],
+            reduce_response="Done.",
+        )
+        search = GlobalSearchRetriever(
+            cast(Any, FakeGraphStore(reports)),
+            cast(Any, llm),
+            use_community_summary=True,
+        )
+
+        await search.search("Summarize themes", community_level=0, random_seed=0)
+
+        import re
+
+        prompt = next(p for p in llm.prompts if "## Community Reports" in p)
+        headers = re.findall(r"^Report (.*):$", prompt, re.M)
+        assert set(headers) == {"r0", "r1"}
+        assert "Report r0:\n[rating=8.5] Short summary." in prompt
+        assert "Report r1:\n[rating=4.0] Fallback report body." in prompt
+
+    def test_pack_point_context_skips_oversized_and_fits_exact_boundary(self):
+        from recon_graphrag.retrieval._global_helpers import pack_point_context
+        from recon_graphrag.retrieval.search_global import (
+            GlobalSearchDiagnostics,
+            PartialAnswer,
+        )
+
+        counter = ApproximateTokenCounter()
+        partials = [
+            PartialAnswer(
+                batch_id="batch:0",
+                answer="",
+                helpfulness=90,
+                report_ids=["r0", "r1", "r2"],
+                points=[
+                    {"description": "Huge " + ("word " * 80), "score": 90, "report_ids": ["r1"]},
+                    {"description": "First small.", "score": 70, "report_ids": ["r0"]},
+                    {"description": "Second small.", "score": 60, "report_ids": ["r2"]},
+                ],
+                batch_report_ids=["r0", "r1", "r2"],
+            )
+        ]
+        exact_text = (
+            f"{POINT_OMITTED_NOTICE}\n\n"
+            "[Score 70] First small.\nReports: r0"
+        )
+        exact_budget = counter.count(
+            json.dumps(
+                {"query": "q", "mode": "global", "answer": "", "context": exact_text, "citations": []},
+                ensure_ascii=False,
+            )
+        )
+        diag = GlobalSearchDiagnostics()
+
+        context, meta, evidence = pack_point_context(
+            "q", partials, diag, counter=counter, budget=exact_budget
+        )
+
+        assert meta["context_failed"] is False
+        assert meta["context_parts_kept"] == 1
+        assert meta["context_parts_dropped"] == 2
+        assert context == exact_text
+        assert evidence[0].report_ids == ["r0"]

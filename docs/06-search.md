@@ -104,22 +104,21 @@ result = await local_search.search(
 
 ## Global Search
 
-Global search answers broad questions from community reports. Omit
-`community_level` to select reports dynamically across the hierarchy; pass a
-level to map every eligible report at that level:
+Global search answers broad questions from community reports. By default,
+`GlobalSearchRetriever.search` maps all eligible reports at `"coarsest"`
+(`level=0`). Set `dynamic_community_selection=True` to walk the hierarchy per query:
 
 ```text
-select reports (dynamic when community_level is omitted, static per level otherwise)
+select reports (static per level by default; dynamic hierarchy walk when enabled)
   -> read all successful reports at that level (or up to max_reports)
   -> shuffle reports with random_seed
-  -> pack reports into map batches using map_budget_tokens,
+  -> strip inline [refs: ...] tags and pack batches up to map_budget_tokens,
      stopping at max_map_calls batches or max_map_tokens input tokens
-  -> run one LLM map call per batch, concurrently
-  -> filter map answers with helpfulness == 0
-  -> sort remaining partial answers by helpfulness DESC
-  -> pack partial answers using reduce_budget_tokens
-  -> run one LLM reduce call for the final answer
-  -> resolve citations from map references and used community report references
+  -> run one LLM map call per batch concurrently (up to map_concurrency)
+  -> drop points with score <= 0 and sort remaining points by score DESC
+  -> pack points into reduce_budget_tokens
+  -> run at most one LLM reduce call for the final answer
+  -> resolve citations in batch from map references and used community reports
 ```
 
 ```python
@@ -127,6 +126,7 @@ result = await global_search.search(
     "What are the main themes in this dataset?",
     community_level="coarsest",
     random_seed=42,
+    dynamic_community_selection=False,
 )
 ```
 
@@ -158,28 +158,33 @@ stored community reports and synthesizes a corpus-level answer.
 
 | Parameter | Description |
 | --- | --- |
-| `community_level` | Which community level to search. Omit it, or pass `None`, for dynamic selection. Global static search requires a resolved level. Use `"coarsest"` when you do not know the numeric levels. Global search does not accept `"all"`. |
+| `community_level` | Community level for static search (`"coarsest"`, `"finest"`, or integer; defaults to `"coarsest"`). Global search does not accept `"all"`. |
+| `dynamic_community_selection` | Search option; enable top-down dynamic community selection instead of static single-level search. Defaults to `False`. |
 | `random_seed` | Seed for reproducible report shuffling. Defaults to `42`. |
 | `map_budget_tokens` | Constructor option on `GlobalSearchRetriever`; maximum report text packed into one map prompt. |
-| `reduce_budget_tokens` | Constructor option on `GlobalSearchRetriever`; maximum formatted partial-answer text packed into the final reduce prompt. The budget includes separators. The prompt template and general-knowledge instruction do not count against it. It is not an output-length cap. |
-| `map_concurrency` | Constructor option on `GlobalSearchRetriever`; max concurrent map calls. Defaults to `5`. |
-| `max_map_calls` | Constructor option on `GlobalSearchRetriever`; max total map batches, and therefore max map calls. Defaults to `None` (unlimited). Batches beyond the cap are never built. |
-| `max_map_tokens` | Constructor option on `GlobalSearchRetriever`; sum of complete formatted map-prompt token counts, including query/template overhead and separators, using `token_counter`. Stop before the first batch that does not fit (possibly sending no map calls). Defaults to `None` (unlimited). This is not a billed-token or output-token cap. |
-| `max_reports` | Constructor option on `GlobalSearchRetriever`; max reports read from the graph for the query. Defaults to `None` (every report at the level). |
+| `reduce_budget_tokens` | Constructor option on `GlobalSearchRetriever`; maximum formatted partial-answer text packed into the final reduce prompt. This budget includes separators, excludes prompt templates, and does not cap answer length. |
+| `map_concurrency` | Constructor option on `GlobalSearchRetriever`; max concurrent rating and map calls. Defaults to `16`. |
+| `max_map_calls` | Constructor option on `GlobalSearchRetriever`; max total map batches and map calls. Defaults to `None` (unlimited). |
+| `max_map_tokens` | Constructor option on `GlobalSearchRetriever`; max sum of formatted map-prompt token counts under `token_counter`. Stops before the first batch that overflows. Defaults to `None`. |
+| `max_reports` | Constructor option on `GlobalSearchRetriever`; max reports read or mapped for the query. Defaults to `None` (all eligible reports). |
+| `rating_llm` | Constructor option on `GlobalSearchRetriever`; optional LLM for dynamic community ratings. Defaults to `None` (reuses `llm`). |
+| `rating_threshold` | Constructor option on `GlobalSearchRetriever`; minimum rating (`0-5`) required to keep a community during dynamic selection. Defaults to `1`. |
+| `max_level` | Constructor option on `GlobalSearchRetriever`; maximum hierarchy level visited during dynamic selection (`None` for unbounded). Defaults to `2`. |
+| `keep_parent` | Constructor option on `GlobalSearchRetriever`; retain parent communities even when child communities survive dynamic selection. Defaults to `False`. |
+| `use_community_summary` | Constructor option on `GlobalSearchRetriever`; format map batches from `Community.summary` with fallback to `Community.report_text`. Defaults to `False`. |
 
-Global search reads stored `Community.report_text` / `Community.summary`
-values directly from the graph. It does not embed the user query, use vector
-similarity, or traverse raw entity nodes at query time.
+Global search reads stored `Community.report_text` and `Community.summary`
+values directly from the graph. It strips inline `[refs: ...]` tags before sending
+report text to rating and map prompts. When stored ratings exist, the retriever
+places `[rating=...]` on the report body line below `Report {id}:`.
 
-After the reduce phase, global search also reads `Community.report_json` for the
-community reports that the map phase used. It extracts validated entity, relationship, and claim references from `findings[*].references`.
-If `report_json` has no usable references, it parses `[refs: ...]` blocks in `report_text` instead.
-It resolves these references to chunk-level citations. Map-returned
-`report_ids` are validated against the batch's actual report IDs; invalid IDs are
-ignored. If a map response omits `report_ids`, the batch's report IDs are used as
-a fallback. Citation resolution is non-fatal: if report reading or citation
-resolution fails, the answer is still returned with partial or empty citations
-and the failure is recorded in `metadata["source_resolution_errors"]`.
+After the reduce phase, global search batches one query for `Community.report_json`
+across only the used reports. It extracts validated entity, relationship, and claim
+references from `findings[*].references`. If `report_json` has no usable references,
+it parses `[refs: ...]` blocks from the stored `report_text`. It resolves these
+references to chunk-level citations. Map-returned `report_ids` are checked against
+the batch report IDs, and unknown IDs are dropped. If citation resolution fails,
+the search still returns an answer and records errors in `metadata["source_resolution_errors"]`.
 
 One map batch means one map LLM call, followed by one reduce LLM call:
 
@@ -217,34 +222,33 @@ static, single-level behavior described above.
 
 Global search skips failed or empty community reports.
 
-### Dynamic community selection (default)
+### Dynamic community selection (opt-in)
 
-Omitting `community_level`, or passing `None`, selects reports per query
-instead of mapping one whole level:
+Pass `dynamic_community_selection=True` to select relevant communities top-down per
+query instead of mapping one full level:
 
 ```text
 read eligible level-0 (coarsest) reports
-  -> rate each report 0-5 for relevance to the query (LLM)
-  -> rating 1-5 keeps the report and queues its children
-  -> a kept child replaces its parent
-  -> rating 0 stops descent into that branch
-  -> if nothing was selected, rate the whole next level (up to level 2)
-  -> map/reduce the selected reports
+  -> rate each report 0-5 using summary (fallback: stripped report_text)
+  -> keep reports with rating >= rating_threshold and batch-read their children
+     when child_level <= max_level
+  -> replace kept parents unless keep_parent=True
+  -> if nothing survived, try the next level up to max_level (or 2 when None)
+  -> map/reduce the selected reports (up to max_reports when set)
 ```
 
-Each visited report costs one additional LLM rating call, billed under the
-`retrieval.global_selection` stage and counted separately from map/reduce.
-`max_reports`, `max_map_calls`, and `max_map_tokens` still bound the map stage
-only, not the rating calls, so a broad question can rate much of the hierarchy.
-To avoid rating calls, pass an explicit level. Map limits do not cap selection cost.
+Each visited report costs one rating LLM call on `rating_llm` (or `llm`), billed
+under `retrieval.global_selection`. The retriever bounds concurrent rating calls
+with `map_concurrency`. `max_reports`, `max_map_calls`, and `max_map_tokens`
+bound only the map stage, not rating calls. Dynamic selection runs one batched
+child query per visited level instead of one query per parent community.
 
-Selected reports can come from different levels; citations and graph evidence
-use each report's real level. The metadata carries `selection_mode`,
+Selected reports can come from different levels, and citations and graph evidence
+use each report's actual level. Metadata records `selection_mode`,
 `levels_visited`, `selected_report_keys`, `reports_rated`,
-`fallback_levels_attempted`, and `rating_errors` alongside the existing map and
-citation counters.
-Because selection depends on model ratings, a false negative can prune a useful
-branch; no cost or quality improvement is guaranteed.
+`fallback_levels_attempted`, and `rating_errors`. On a provider error or
+invalid rating JSON, the retriever assigns `rating_threshold` and increments
+`rating_errors`.
 
 #### How a report is rated
 
@@ -411,19 +415,21 @@ config = DriftSearchConfig(
     actions_per_round=3,      # questions selected from the pool per round
     max_rounds=3,             # traversal rounds
     max_llm_calls=20,         # hard cap on total LLM calls per search
-    action_concurrency=3,     # max concurrent action evaluations
+    action_concurrency=16,    # max concurrent action evaluations
     community_level="coarsest",  # default community level
     reduce_budget_tokens=12000,  # token budget for final reduction
 )
 ```
 
-Traversal keeps one shared pool of pending follow-up questions. Each round shuffles the pool with a seed derived from the query.
-It selects up to `actions_per_round` questions and evaluates them with `action_concurrency` parallelism.
-It adds their follow-ups to the pool for a later round. Unselected
-questions stay available, and a question generated in a round is never run in
-that same round. `DriftAction.depth` remains the parent-chain depth of a
-question, not the round number, so later rounds can select older shallow
-questions.
+Traversal keeps one shared pool of pending follow-up questions. Before each
+round, the retriever sorts the pool by parent score DESC, depth ASC, and action
+ID ASC. It batch-embeds the round's selected questions, runs up to
+`actions_per_round` evaluations under `action_concurrency`, and adds new
+follow-ups for later rounds. A question created in a round never runs in that
+same round. During traversal, actions reuse inline chunk text when present and
+defer citation and graph-evidence resolution to the reduction phase (unless
+`synthesize_citation_metadata=True`). Reduction drops action answers with
+`score <= 0`.
 
 | Field | Default | Description |
 | --- | --- | --- |
@@ -431,11 +437,11 @@ questions.
 | `actions_per_round` | `3` | Maximum questions selected from the pending pool per round, independent of `action_concurrency`. `0` disables traversal. |
 | `max_rounds` | `3` | Maximum traversal rounds. `0` disables traversal. Work still pending after the last round stops with `max_rounds_reached`. |
 | `max_llm_calls` | `20` | Hard cap on total LLM calls across all phases (primer, actions, reduction). Prevents runaway costs. |
-| `action_concurrency` | `3` | Maximum number of actions evaluated concurrently during traversal. |
+| `action_concurrency` | `16` | Maximum number of actions evaluated concurrently during traversal and batch embedding. |
 | `community_level` | `"coarsest"` | Default community level for primer report search. A value of `None` or `"all"` removes the level filter from the bounded `primer_top_k` search. Overridden by the `community_level` search parameter if provided. |
 | `reduce_budget_tokens` | `12000` | Token budget for packing scored action answers into the final reduction prompt. |
-| `use_hyde` | `True` | Enable HyDE (Hypothetical Document Embedding) for primer. Generates a hypothetical answer from a random report template, re-embeds, and re-searches for better report retrieval. |
-| `primer_folds` | `1` | Number of folds to split primer reports into for parallel LLM decomposition. When > 1, reports are split into N folds, processed in parallel, and follow-ups are merged. |
+| `use_hyde` | `True` | Enable HyDE for the primer. Samples stored embedded reports once, generates one hypothetical report, embeds it, and runs one community vector search (falling back to the raw query only on failure). |
+| `primer_folds` | `1` | Number of folds for parallel primer decomposition. Uses balanced fold sizes and merges follow-ups plus positive answers across folds. |
 | `action_mixed_context_tokens` | `12000` | Token budget for mixed context in each DRIFT action. |
 
 #### Migrating from `max_depth` / `max_followups` / `min_expand_score`
@@ -1199,8 +1205,9 @@ Passing `community_level=0` selects the coarsest, most global community reports.
 `community_level="all"` means "no level filter" for APIs that support it.
 DRIFT search accepts this selector and removes the level filter from its bounded
 `primer_top_k` report search; it does not read every report. Built-in global
-search does not accept `"all"`. Global static search requires one resolved
-level. Omit `community_level`, or pass `None`, to use Global dynamic selection.
+search does not accept `"all"`. Static global search requires one resolved
+level (default `"coarsest"`). Set `dynamic_community_selection=True` to walk
+levels dynamically.
 
 ---
 
@@ -1352,11 +1359,19 @@ Entity search retries only when all of these conditions are true:
 - The call has a `graph_name` filter.
 - The first width is greater than 0 and less than 1000.
 - The scoped rows contain fewer than `k` distinct entity IDs.
+- The index yielded at least as many pre-filter candidates (`raw_hits`) as the
+  first width (or `raw_hits` is unknown).
 
-Community report search retries only when both conditions are true:
+Community report search retries only when all of these conditions are true:
 
 - The first width is greater than 0 and less than 500.
 - The scoped rows contain fewer than `top_k` distinct `(id, level)` pairs.
+- The index yielded at least as many pre-filter candidates (`raw_hits`) as the
+  first width (or `raw_hits` is unknown).
+
+When an index yields fewer raw hits than the first width, a wider retry cannot
+discover additional hits. Skipping that saturated-check avoids a redundant second
+database read on small graphs.
 
 Report search always has graph scope. It also keeps its optional level filter.
 
@@ -1384,11 +1399,11 @@ first read is empty, the original error path applies. A failed first read never
 enters the retry. The Memgraph text-index translation stays the same: a missing
 `text_search.search` procedure or Tantivy error returns an empty result.
 
-Raw prefilter yields are unavailable. The index procedure yields candidates,
-and the same statement applies the scope filter. A true raw count needs either
-an extra count read or an aggregate that changes the legacy first query. Both
-are excluded. Debug logs report the scoped unique match count for each round.
-Treat those counts as post-filter diagnostics, not raw index yields.
+Graph-scoped entity and community report queries count pre-filter yields
+(`raw_hits`) in the same Cypher statement before applying the scope filter.
+If `raw_hits < initial_width`, the index is not saturated and the retriever
+skips the retry. Note that this does not change vector/fulltext index behavior;
+filtered search remains approximate best effort.
 
 The policy adds at most one bounded read per starved search call. It has no
 wall-time cap. A wider read still uses approximate nearest-neighbor or
@@ -1457,10 +1472,11 @@ selection and get no automatic ranking.
 
 | Control | Default | What it limits |
 | --- | --- | --- |
-| `community_level` | required | Which community level to read. All reports at that level are loaded. |
-| `max_reports` | `None` (unbounded) | Reports read from the graph for this query. `None` reads every non-failed, non-empty report at the selected level. |
+| `community_level` | `"coarsest"` | Which community level to read in static mode. Pass `dynamic_community_selection=True` to walk levels instead. |
+| `dynamic_community_selection` | `False` | Enable top-down LLM relevance rating and child expansion instead of static single-level search. |
+| `max_reports` | `None` (unbounded) | Reports read or mapped for this query. `None` maps every eligible report. |
 | `map_budget_tokens` | `12000` | Tokens per map batch. Reports are greedily packed until this budget is filled. Controls how many reports fit in one map LLM call. |
-| `map_concurrency` | `5` | Max concurrent map LLM calls. |
+| `map_concurrency` | `16` | Max concurrent rating and map LLM calls. |
 | `max_map_calls` | `None` (unlimited) | Hard cap on total map batches, applied while batching: reports beyond the cap are never read into a batch and no map call is made for them. |
 | `max_map_tokens` | `None` (unlimited) | Sum of complete formatted map-prompt counts under `token_counter`, including repeated query/template overhead and separators. Stops before the first batch that would exceed the remaining allowance; sends no partial final batch. A cap below the first prompt sends no map calls. Approximate counters provide estimated, not provider-billed, token bounds. |
 | `reduce_budget_tokens` | `12000` | Formatted partial-answer text only, including separators, for the final reduce prompt. The prompt template and general-knowledge instruction do not count. Oversized partials are skipped whole so later smaller partials can fit. On the evidence-backed path, no reduce call runs when no whole partial fits: the top-ranked nonblank partial answer is returned unchanged. An already-activated `allow_general_knowledge` path still reduces. This budget is not an output-length cap. |
@@ -1470,7 +1486,7 @@ selection and get no automatic ranking.
 **Example:** Suppose 20 reports total about 40k tokens and packing produces four
 batches with `map_budget_tokens=12000`:
 - Batches: 4 (actual packing depends on individual report sizes and overhead)
-- Map LLM calls: 4 (concurrent, up to `map_concurrency=5`)
+- Map LLM calls: 4 (concurrent, up to `map_concurrency=16`)
 - Reduce LLM calls: 1
 - Total LLM calls: 5
 
@@ -1493,7 +1509,7 @@ uses the configured counter, which is approximate by default.
 | `actions_per_round` | `3` | Questions selected from the shared pending pool per round, independent of `action_concurrency`. |
 | `max_rounds` | `3` | Maximum traversal rounds. Depth 0 = primer; a question's `depth` stays its parent-chain depth, not the round number. |
 | `max_llm_calls` | `20` | Hard cap on total LLM calls across all phases (primer + actions + reduce). |
-| `action_concurrency` | `3` | Max concurrent action evaluations during traversal. |
+| `action_concurrency` | `16` | Max concurrent action evaluations and question batch embeddings during traversal. |
 | `top_k_relationships` | `10` | Relationships kept per direction per seed entity, applied in Cypher (same query as local search). |
 | `top_k_sources` | `2` | Source chunks kept per seed entity, applied in Cypher. Fewer sources means fewer candidate citations. |
 | `reduce_budget_tokens` | `12000` | Token budget for packing scored action answers into the final reduction prompt. |
@@ -1604,6 +1620,7 @@ Search depends on indexes created by `store.create_indexes()`:
 | `entity-embeddings` | Vector | `__Entity__.embedding` | Local, DRIFT |
 | `entity-names` | Full-text / text | `__Entity__.name` | Local, DRIFT |
 | `community-report-embeddings` | Vector | `Community.report_embedding` | DRIFT (primer phase) |
+| Property indexes (6 composite in Neo4j; 9 single-property in Memgraph) | Range / label-property | `Chunk(graph_name, id)`, `__Entity__(graph_name, id/canonical_key/human_readable_id)`, `Claim(graph_name, id)`, `Community(graph_name, level)` | Mixed context, citations, Global, DRIFT |
 
 Neo4j uses `db.index.vector.queryNodes` and `db.index.fulltext.queryNodes`.
 Memgraph uses `vector_search.search` and `text_search.search`.
@@ -1689,13 +1706,15 @@ below shows alignment status for each feature.
 | Hybrid vector + keyword entity search | Aligned | — | Same normalization and ranking logic. |
 | Mixed context (entities + reports + claims) | Aligned | Always on | Microsoft always includes community reports; recon always builds mixed context. |
 | Relationship cap per entity | Aligned | `top_k_relationships=10` | Caps displayed relationships per entity in context. |
-| Global map-reduce over community reports | Aligned | — | Same shuffle, batch, map, filter, reduce pipeline. |
+| Global map-reduce over community reports | Aligned | Static `"coarsest"` | Same shuffle, batch, strip-refs, map, score-filter, reduce pipeline (`map_concurrency=16`). |
+| Dynamic community selection | Opt-in (`dynamic_community_selection=True`) | `False` | Matches Microsoft rating rubric, `rating_threshold=1`, `max_level=2`, `keep_parent=False`, `use_community_summary=False`, optional `rating_llm`. |
 | General knowledge fallback | Opt-in | `allow_general_knowledge=False` | When all map scores are 0, optionally appends general knowledge instruction to reduce prompt. Off by default to avoid hallucination. |
 | DRIFT primer with community reports | Aligned | — | Same vector search over community report embeddings. |
-| HyDE primer query expansion | Aligned | `use_hyde=True` | Generates hypothetical answer from random report template, re-embeds for better retrieval. |
-| Primer folds (parallel decomposition) | Opt-in | `primer_folds=1` | Splits reports into N folds for parallel primer LLM calls. Default 1 preserves single-call behavior. |
-| DRIFT action mixed context | Aligned | Always on | Each action builds full mixed context, not just entity-only context. |
-| DRIFT iterative traversal | Aligned | `max_rounds=3`, `actions_per_round=3` | Shared pending pool, seeded shuffle per round, bounded rounds and selected questions. |
+| HyDE primer query expansion | Aligned | `use_hyde=True` | Samples stored embedded reports once, generates one hypothetical report, embeds it, and runs one community vector search. |
+| Primer folds (parallel decomposition) | Aligned (balanced folds) | `primer_folds=1` | Splits reports into balanced `divmod` folds, runs parallel primer LLM calls, and merges positive answers and follow-ups. |
+| DRIFT structured outputs | Aligned | `response_format` when supported | Primer and action prompts request strict JSON schemas when `supports_structured_output` is not `False`. |
+| DRIFT action mixed context | Aligned | Always on | Each action builds full mixed context with inline chunk reuse and deferred citation/graph-evidence resolution. |
+| DRIFT iterative traversal | Aligned | `max_rounds=3`, `actions_per_round=3`, `action_concurrency=16` | Shared pending pool ranked by parent score DESC, depth ASC, and ID ASC; batch-embeds selected round questions concurrently. |
 | Community level resolution | Aligned | — | Same `"coarsest"` / `"finest"` / numeric level selection. |
 | Citation resolution from report references | Aligned | — | Same `report_json` → `findings[*].references` → chunk citation pipeline. |
 | `synthesize_response=False` agent mode | Aligned | — | All modes support skipping LLM synthesis. |

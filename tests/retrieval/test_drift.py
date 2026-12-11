@@ -43,7 +43,7 @@ class FakeGraphStore:
 
     def __init__(self, *, reports=None):
         self.calls: list[tuple[str, dict]] = []
-        self._reports = reports or [
+        default_reports = [
             {
                 "id": "report:c0:0",
                 "level": 0,
@@ -58,6 +58,7 @@ class FakeGraphStore:
                 "rating": 8.0,
             }
         ]
+        self._reports = default_reports if reports is None else list(reports)
 
     def vector_search(self, index_name, query_vector, k, label=None, filters=None):
         self.calls.append(("vector_search", {"k": k}))
@@ -87,6 +88,9 @@ class FakeGraphStore:
         self.calls.append(("execute_query", {"query": query.strip()[:60], "params": params}))
         if "RETURN max(c.level) AS level" in query:
             return [{"level": 2}]
+        if "report_embedding IS NOT NULL" in query:
+            lvl = params.get("level")
+            return [r for r in self._reports if lvl is None or r.get("level") == lvl]
         if "FROM_CHUNK" in query and "Chunk" in query:
             return [{"chunk_id": "chunk:1", "text": "Alice directed Inception in 2010.", "linked_entities": ["a"]}]
         return []
@@ -137,7 +141,7 @@ class FakeLLM:
         self._responses = responses or []
         self._call_count = 0
 
-    async def ainvoke(self, prompt):
+    async def ainvoke(self, prompt, **kwargs):
         self.prompts.append(prompt)
         if self._call_count < len(self._responses):
             content = self._responses[self._call_count]
@@ -247,6 +251,9 @@ class ReportSelectionStore(FakeGraphStore):
         )
         if "RETURN max(c.level) AS level" in query:
             return [{"level": 2}]
+        if "report_embedding IS NOT NULL" in query:
+            lvl = parameters.get("level")
+            return [r for r in self._reports if lvl is None or r.get("level") == lvl]
         if "UNWIND $entity_ids AS eid" in query:
             return [
                 {"chunk_id": self.entity_chunks[entity_id]}
@@ -261,13 +268,22 @@ class ReportSelectionStore(FakeGraphStore):
 
 
 class HydeReportStore(ReportSelectionStore):
-    """Returns one report batch per community-report search."""
+    """Returns template batch for sampling and final batch for the single HyDE vector search."""
 
     def __init__(self, batches):
         super().__init__(batches[0])
         self.batches = batches
         self.report_searches: list[dict] = []
         self.report_vectors: list[list[float]] = []
+        self.sample_queries: list[dict] = []
+
+    def execute_query(self, query, parameters=None):
+        params = parameters or {}
+        if "report_embedding IS NOT NULL" in query:
+            self.sample_queries.append({"level": params.get("level")})
+            lvl = params.get("level")
+            return [r for r in self.batches[0] if lvl is None or r.get("level") == lvl]
+        return super().execute_query(query, parameters)
 
     def vector_search_community_reports(
         self, query_vector, graph_name, top_k=3, level=None
@@ -278,8 +294,7 @@ class HydeReportStore(ReportSelectionStore):
             "level": level,
         })
         self.report_vectors.append(list(query_vector))
-        index = min(len(self.report_searches) - 1, len(self.batches) - 1)
-        return list(self.batches[index][:top_k])
+        return list(self.batches[-1][:top_k])
 
 
 class PromptDrivenLLM:
@@ -289,7 +304,7 @@ class PromptDrivenLLM:
         self.prompts: list[str] = []
         self._respond = respond
 
-    async def ainvoke(self, prompt):
+    async def ainvoke(self, prompt, **kwargs):
         self.prompts.append(prompt)
         return LLMResponse(content=self._respond(prompt))
 
@@ -329,12 +344,22 @@ class TestDriftSearch:
     @pytest.mark.asyncio
     async def test_drift_embedder_called_for_primer(self):
         store = FakeGraphStore()
-        embedder = FakeEmbedder()
-        retriever = DriftSearchRetriever(cast(Any, store), cast(Any, FakeLLM()), cast(Any, embedder))
+        embedder_hyde = FakeEmbedder()
+        retriever_hyde = DriftSearchRetriever(
+            cast(Any, store), cast(Any, FakeLLM(["Hypothetical report text."])), cast(Any, embedder_hyde)
+        )
+        await retriever_hyde.search("Who directed Inception?", top_k=2)
+        assert embedder_hyde.queries[:1] == ["Hypothetical report text."]
 
-        await retriever.search("Who directed Inception?", top_k=2)
-
-        assert embedder.queries[0] == "Who directed Inception?"
+        embedder_raw = FakeEmbedder()
+        retriever_raw = DriftSearchRetriever(
+            cast(Any, store),
+            cast(Any, FakeLLM()),
+            cast(Any, embedder_raw),
+            config=DriftSearchConfig(use_hyde=False),
+        )
+        await retriever_raw.search("Who directed Inception?", top_k=2)
+        assert embedder_raw.queries[0] == "Who directed Inception?"
 
     @pytest.mark.asyncio
     async def test_drift_uses_configured_primer_report_count(self):
@@ -678,15 +703,14 @@ class TestDriftUnrestrictedReports:
             "query", include_graph_evidence=True, synthesize_response=False,
         )
 
+        assert store.sample_queries == [{"level": None}]
         assert store.report_searches == [
             {"graph_name": "entity-graph", "top_k": 4, "level": None},
-            {"graph_name": "entity-graph", "top_k": 4, "level": None},
         ]
-        assert embedder.queries == ["query", "Hypothetical report text."]
-        # The second report lookup receives the hypothetical text vector, not
-        # the query vector that opened the primer.
+        assert embedder.queries == ["Hypothetical report text."]
+        # The single community-report vector search receives the hypothetical
+        # text vector directly without a redundant raw-query report search.
         assert store.report_vectors == [
-            text_vector("query"),
             text_vector("Hypothetical report text."),
         ]
         primer_prompt = llm.prompts[1]
@@ -1184,6 +1208,9 @@ class MixedFakeGraphStore(FakeGraphStore):
         )
         if "RETURN max(c.level) AS level" in query:
             return [{"level": 2}]
+        if "report_embedding IS NOT NULL" in query:
+            lvl = params.get("level")
+            return [r for r in self._reports if lvl is None or r.get("level") == lvl]
         if "Chunk" in query and "FROM_CHUNK" in query:
             return [
                 {
@@ -1261,14 +1288,22 @@ class TestDriftCitationDegradation:
 
 
 class PackedContextStore(FakeGraphStore):
-    """Entity lookup yields chunk:1 while the builder packs chunk:packed."""
+    """Entity lookup omits source text while the builder packs chunk:packed."""
+
+    def fetch_entity_context(self, matches, retrieval_query=None, query_params=None, mode="local", graph_name=None):
+        rows = super().fetch_entity_context(matches, retrieval_query, query_params, mode=mode, graph_name=graph_name)
+        return [{**row, "source_text": [], "source_chunk_ids": ["chunk:packed"]} for row in rows]
 
     def get_claims_for_entities(self, graph_name, entity_ids):
         return []
 
     def execute_query(self, query, parameters=None):
+        params = parameters or {}
         if "RETURN max(c.level) AS level" in query:
             return [{"level": 2}]
+        if "report_embedding IS NOT NULL" in query:
+            lvl = params.get("level")
+            return [r for r in self._reports if lvl is None or r.get("level") == lvl]
         if "Chunk" in query and "FROM_CHUNK" in query:
             return [{
                 "chunk_id": "chunk:packed",
@@ -1332,7 +1367,7 @@ class ScriptedLLM:
         self.answers = answers or {}
         self.delay = delay
 
-    async def ainvoke(self, prompt):
+    async def ainvoke(self, prompt, **kwargs):
         self.prompts.append(prompt)
         if self.delay:
             await asyncio.sleep(self.delay)
@@ -1573,3 +1608,249 @@ class TestDriftConfigMigration:
         removed: dict[str, Any] = {keyword: 1}
         with pytest.raises(TypeError):
             DriftSearchConfig(**removed)
+
+
+class TestDriftOptimizationsAndAlignment:
+    @pytest.mark.asyncio
+    async def test_inline_source_text_and_chunks_skip_extra_chunk_query(self):
+        store = MixedFakeGraphStore()
+        llm = _follow_up_llm()
+        retriever = DriftSearchRetriever(
+            cast(Any, store),
+            cast(Any, llm),
+            cast(Any, FakeEmbedder()),
+            config=DriftSearchConfig(use_hyde=False, max_rounds=1),
+        )
+
+        result = await retriever.search("Who directed Inception?", top_k=2)
+
+        assert [c.chunk_id for c in result.citations] == ["chunk:1"]
+        chunk_scans = [
+            call
+            for name, call in store.calls
+            if name == "execute_query" and "MATCH (c:Chunk" in call["query"]
+        ]
+        assert chunk_scans == []
+
+    @pytest.mark.asyncio
+    async def test_zero_or_negative_score_actions_are_filtered_from_reduction(self):
+        llm = FakeLLM(
+            responses=[
+                json.dumps({
+                    "answer": "Primer zero.",
+                    "score": 0,
+                    "follow_ups": ["Q_zero", "Q_pos"],
+                    "report_ids": [],
+                }),
+                json.dumps({"answer": "Should be ignored.", "score": 0, "follow_ups": []}),
+                json.dumps({"answer": "Kept positive.", "score": 65, "follow_ups": []}),
+                "Reduced answer.",
+            ]
+        )
+        retriever = DriftSearchRetriever(
+            cast(Any, FakeGraphStore()),
+            cast(Any, llm),
+            cast(Any, FakeEmbedder()),
+            config=DriftSearchConfig(use_hyde=False, max_rounds=1, actions_per_round=2, action_concurrency=1),
+        )
+
+        result = await retriever.search("query", top_k=2)
+
+        assert "Primer zero." not in result.context
+        assert "Should be ignored." not in result.context
+        assert "Kept positive." in result.context
+        assert result.answer == "Reduced answer."
+
+    @pytest.mark.asyncio
+    async def test_all_zero_or_negative_scores_return_no_relevant_information(self):
+        llm = FakeLLM(
+            responses=[
+                json.dumps({"answer": "Unhelpful.", "score": 0, "follow_ups": [], "report_ids": []}),
+            ]
+        )
+        retriever = DriftSearchRetriever(
+            cast(Any, FakeGraphStore()),
+            cast(Any, llm),
+            cast(Any, FakeEmbedder()),
+            config=DriftSearchConfig(use_hyde=False, max_rounds=1),
+        )
+
+        result = await retriever.search("query", top_k=2)
+
+        assert result.answer == "No relevant information found."
+        assert result.context == ""
+
+    @pytest.mark.asyncio
+    async def test_action_prompt_omits_parent_answer_and_uses_structured_output(self):
+        seen_kwargs: list[dict] = []
+
+        class RecordingLLM(FakeLLM):
+            supports_structured_output = True
+
+            async def ainvoke(self, prompt, **kwargs):
+                seen_kwargs.append(kwargs)
+                return await super().ainvoke(prompt, **kwargs)
+
+        llm = RecordingLLM(
+            responses=[
+                json.dumps({
+                    "answer": "UNIQUE_PARENT_SECRET_TEXT",
+                    "score": 90,
+                    "follow_ups": ["Follow-up question?"],
+                    "report_ids": [],
+                }),
+                json.dumps({"answer": "Follow-up result.", "score": 70, "follow_ups": []}),
+                "Final output.",
+            ]
+        )
+        retriever = DriftSearchRetriever(
+            cast(Any, FakeGraphStore()),
+            cast(Any, llm),
+            cast(Any, FakeEmbedder()),
+            config=DriftSearchConfig(use_hyde=False, max_rounds=1),
+        )
+
+        await retriever.search("query", top_k=2)
+
+        action_prompts = [p for p in llm.prompts if "## Follow-up Question" in p]
+        assert len(action_prompts) == 1
+        assert "UNIQUE_PARENT_SECRET_TEXT" not in action_prompts[0]
+        assert seen_kwargs[0]["response_format"]["json_schema"]["name"] == "drift_primer_response"
+        assert seen_kwargs[1]["response_format"]["json_schema"]["name"] == "drift_action_response"
+        assert "response_format" not in seen_kwargs[2]
+
+    @pytest.mark.asyncio
+    async def test_priority_scheduling_orders_by_parent_score_descending(self):
+        llm = ScriptedLLM(
+            ["branch_high", "branch_low"],
+            {
+                "branch_low": (10, ["child_low_10"]),
+                "branch_high": (95, ["child_high_95"]),
+                "child_high_95": (80, []),
+                "child_low_10": (80, []),
+            },
+        )
+        retriever = _scheduling_retriever(llm, max_rounds=2, actions_per_round=2, action_concurrency=2)
+
+        await retriever.search("query", top_k=2)
+
+        round_two = llm.actions[2:]
+        assert round_two == ["child_high_95", "child_low_10"]
+
+    @pytest.mark.asyncio
+    async def test_batch_embed_questions_uses_batch_api_with_per_item_fallback(self):
+        class BatchFallbackEmbedder(FakeEmbedder):
+            _supports_batch_embed = True
+
+            def __init__(self):
+                super().__init__()
+                self.batch_calls: list[list[str]] = []
+
+            async def _async_embed_batch(self, texts: list[str]) -> list[list[float]]:
+                self.batch_calls.append(list(texts))
+                raise RuntimeError("transient batch failure")
+
+            async def async_embed_query(self, text: str) -> list[float]:
+                if text == "bad question":
+                    raise RuntimeError("item error")
+                return await super().async_embed_query(text)
+
+        embedder = BatchFallbackEmbedder()
+        retriever = DriftSearchRetriever(
+            cast(Any, FakeGraphStore()),
+            cast(Any, FakeLLM()),
+            cast(Any, embedder),
+            config=DriftSearchConfig(use_hyde=False),
+        )
+        cache: dict[str, list[float]] = {}
+        errors = await retriever._batch_embed_questions(
+            ["good question", "bad question", "good question"], cache, concurrency=4
+        )
+
+        assert embedder.batch_calls == [["good question", "bad question"]]
+        assert "good question" in cache
+        assert "bad question" in errors
+
+    @pytest.mark.asyncio
+    async def test_deferred_citations_and_graph_evidence_resolve_only_retained_actions(self):
+        class DeferredTrackingStore(MixedFakeGraphStore):
+            def __init__(self):
+                super().__init__()
+                self.expansion_calls: list[tuple[str, int]] = []
+                self.citation_calls: list[list[str]] = []
+                self.community_queries: int = 0
+
+            def vector_search(self, index_name, query_vector, k, label=None, filters=None):
+                self.calls.append(("vector_search", {"k": k}))
+                return [{"id": f"a{self.community_queries}", "score": 0.8}]
+
+            def keyword_search(self, index_name, query_text, k, label=None, filters=None):
+                self.calls.append(("keyword_search", {}))
+                return [{"id": f"a{self.community_queries}", "score": 1.0}]
+
+            def fetch_entity_context(self, matches, retrieval_query=None, query_params=None, mode="local", graph_name=None):
+                idx = self.community_queries
+                eid = f"chunk:{idx}"
+                return [
+                    {
+                        "entity_id": matches[0]["id"],
+                        "title": "Alice (Person)",
+                        "relationships": [],
+                        "source_text": [f"Text for {eid}"],
+                        "source_chunk_ids": [eid],
+                        "score": 1.0,
+                    }
+                ]
+
+            def execute_query(self, query, parameters=None):
+                if "IN_COMMUNITY" in query:
+                    cid = f"comm:{self.community_queries}"
+                    self.community_queries += 1
+                    return [{"community_id": cid, "level": 0, "report_text": "Community text", "rating": 9.0, "matches": 1}]
+                return super().execute_query(query, parameters)
+
+            def fetch_community_member_graph(self, graph_name, community_id, level, member_limit=25):
+                self.expansion_calls.append((community_id, level))
+                return [{"members": [{"id": f"mem:{community_id}", "name": community_id}], "edges": [], "member_count": 1, "edge_count": 0}]
+
+            def resolve_chunk_citations(self, graph_name, chunk_ids):
+                self.citation_calls.append(list(chunk_ids))
+                return [citation_row(cid) for cid in chunk_ids]
+
+        store = DeferredTrackingStore()
+        llm = FakeLLM(
+            responses=[
+                json.dumps({
+                    "answer": "P" * 120,
+                    "score": 80,
+                    "follow_ups": ["Kept q?", "Dropped q?"],
+                    "report_ids": [],
+                }),
+                json.dumps({"answer": "A" * 10, "score": 90, "follow_ups": []}),
+                json.dumps({"answer": "B" * 200, "score": 50, "follow_ups": []}),
+            ]
+        )
+        retriever = DriftSearchRetriever(
+            cast(Any, store),
+            cast(Any, llm),
+            cast(Any, FakeEmbedder()),
+            config=DriftSearchConfig(
+                use_hyde=False,
+                max_rounds=1,
+                actions_per_round=2,
+                action_concurrency=1,
+                reduce_budget_tokens=70,
+            ),
+            token_counter=CharacterCounter(),
+        )
+
+        result = await retriever.search(
+            "query", top_k=1, include_graph_evidence=True, synthesize_response=False
+        )
+
+        assert result.graph["provenance"]["retained_actions"] == ["action:1"]
+        assert sorted(result.graph["provenance"]["explored_actions"]) == ["action:2", "primer"]
+        # Deferred resolution: citations are materialized once in reduction for packed action only.
+        assert store.citation_calls == [["chunk:0"]]
+        # Only packed action:1 expanded its community (not dropped primer/action:2).
+        assert store.expansion_calls == [("comm:0", 0)]

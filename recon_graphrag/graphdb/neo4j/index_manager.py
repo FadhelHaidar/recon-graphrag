@@ -30,6 +30,7 @@ class IndexManager(_BaseIndexManager):
             embedding_property=self.config.community_report_embedding_property,
         )
         self._create_constraints()
+        self._create_property_indexes()
 
     def _inspect_indexes(self) -> dict[str, dict]:
         try:
@@ -94,6 +95,17 @@ class IndexManager(_BaseIndexManager):
 
     def _uid_constraint_cypher(self, label: str) -> str:
         return f"CREATE CONSTRAINT uid_{label}_unique IF NOT EXISTS FOR (n:{label}) REQUIRE n.uid IS UNIQUE"
+
+    def _create_property_indexes(self) -> None:
+        for statement in (
+            "CREATE INDEX chunk_graph_id_idx IF NOT EXISTS FOR (c:Chunk) ON (c.graph_name, c.id)",
+            "CREATE INDEX entity_graph_id_idx IF NOT EXISTS FOR (e:__Entity__) ON (e.graph_name, e.id)",
+            "CREATE INDEX entity_graph_canonical_idx IF NOT EXISTS FOR (e:__Entity__) ON (e.graph_name, e.canonical_key)",
+            "CREATE INDEX entity_graph_hrid_idx IF NOT EXISTS FOR (e:__Entity__) ON (e.graph_name, e.human_readable_id)",
+            "CREATE INDEX claim_graph_id_idx IF NOT EXISTS FOR (c:Claim) ON (c.graph_name, c.id)",
+            "CREATE INDEX community_graph_level_idx IF NOT EXISTS FOR (c:Community) ON (c.graph_name, c.level)",
+        ):
+            self.graph_store.execute_query(statement)
 
     def verify(self) -> None:
         """Print current Neo4j indexes, node counts, and relationship counts."""

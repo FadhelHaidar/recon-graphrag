@@ -38,6 +38,8 @@ class RelationshipCandidate:
     description: str
     weight: float
     direction: str = ""
+    source_chunk_ids: tuple[str, ...] = ()
+    has_source_chunk_ids: bool = False
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,8 @@ class MixedContextResult:
     included_entities: list[EntityCandidate] = field(default_factory=list)
     included_relationships: list[RelationshipCandidate] = field(default_factory=list)
     included_community_reports: list[CommunityReportCandidate] = field(default_factory=list)
+    pending_chunk_ids: list[str] = field(default_factory=list)
+    pending_references: list[dict] = field(default_factory=list)
 
 
 DEFAULT_ALLOCATION = {"text_units": 0.50, "community_reports": 0.10, "graph_facts": 0.40}
@@ -114,6 +118,7 @@ class MixedContextBuilder:
         community_level: CommunityLevelSelector = "coarsest",
         synthesize_citation_metadata: bool = False,
         synthesis_metadata_keys: list[str] | None = None,
+        resolve_citations: bool = True,
     ) -> MixedContextResult:
         """Build budgeted mixed context, resolved citations, and packed evidence items."""
         alloc = allocation or DEFAULT_ALLOCATION
@@ -137,7 +142,7 @@ class MixedContextBuilder:
             key=lambda r: (-r.weight, r.source_id, r.target_id),
         )
         text_units = sorted(
-            self._collect_text_units(self._collect_chunk_ids(entity_context_rows), entity_ids),
+            self._collect_text_units(entity_context_rows, entity_ids),
             key=lambda t: (-t.coverage, t.chunk_id),
         )
         community_reports = sorted(
@@ -167,13 +172,26 @@ class MixedContextBuilder:
         entities_by_id = {e.id: e for e in entities}
         relationships_by_key = {f"{r.source_id}:{r.relationship_type}:{r.target_id}": r for r in relationships}
         reports_by_id = {c.community_id: c for c in community_reports}
+        included_relationships = [relationships_by_key[i] for i in included_rel_keys]
 
-        citations, citation_warnings = self._resolve_citations(
-            included_chunk_ids, included_entity_ids, included_rel_keys, included_claim_ids
+        pending_chunk_ids, pending_references = self._gather_citation_inputs(
+            entity_context_rows=entity_context_rows,
+            included_chunk_ids=included_chunk_ids,
+            included_entity_ids=included_entity_ids,
+            included_relationships=included_relationships,
+            included_claim_ids=included_claim_ids,
         )
-        if synthesize_citation_metadata:
-            if citation_lines := format_citation_metadata(citations, synthesis_metadata_keys):
-                context = "\n\n".join([context, "=== Citation metadata ===\n" + "\n".join(citation_lines)])
+        if resolve_citations:
+            citations, citation_warnings = self._resolve_citations(pending_chunk_ids, pending_references)
+            if synthesize_citation_metadata:
+                if citation_lines := format_citation_metadata(citations, synthesis_metadata_keys):
+                    context = "\n\n".join([context, "=== Citation metadata ===\n" + "\n".join(citation_lines)])
+            out_pending_chunks: list[str] = []
+            out_pending_refs: list[dict] = []
+        else:
+            citations, citation_warnings = [], []
+            out_pending_chunks = pending_chunk_ids
+            out_pending_refs = pending_references
 
         return MixedContextResult(
             context=context,
@@ -186,8 +204,10 @@ class MixedContextBuilder:
             max_tokens=token_budget,
             citation_warnings=citation_warnings,
             included_entities=[entities_by_id[i] for i in included_entity_ids],
-            included_relationships=[relationships_by_key[i] for i in included_rel_keys],
+            included_relationships=included_relationships,
             included_community_reports=[reports_by_id[i] for i in included_community_ids if i in reports_by_id],
+            pending_chunk_ids=out_pending_chunks,
+            pending_references=out_pending_refs,
         )
 
     def _build_pack_items(
@@ -259,25 +279,56 @@ class MixedContextBuilder:
                 sections.append(heading + "\n" + "\n\n".join(item.text for item in packed.included))
         return "\n\n".join(sections)
 
-    def _resolve_citations(
-        self,
+    @staticmethod
+    def _gather_citation_inputs(
+        *,
+        entity_context_rows: list[dict],
         included_chunk_ids: list[str],
         included_entity_ids: list[str],
-        included_rel_keys: list[str],
+        included_relationships: list[RelationshipCandidate],
         included_claim_ids: list[str],
+    ) -> tuple[list[str], list[dict]]:
+        rows_by_entity: dict[str, dict] = {}
+        for row in entity_context_rows:
+            if eid := str(row.get("entity_id") or row.get("title") or ""):
+                rows_by_entity.setdefault(eid, row)
+
+        chunk_ids: list[str] = list(included_chunk_ids)
+        references: list[dict] = []
+
+        for eid in included_entity_ids:
+            row = rows_by_entity.get(eid)
+            if row is not None and isinstance(row.get("source_chunk_ids"), list):
+                chunk_ids.extend(str(cid).strip() for cid in row["source_chunk_ids"] if str(cid).strip())
+            else:
+                references.append({"target_type": "entity", "target_id": eid})
+
+        for rel in included_relationships:
+            if rel.has_source_chunk_ids:
+                chunk_ids.extend(rel.source_chunk_ids)
+            else:
+                references.append({
+                    "target_type": "relationship",
+                    "target_id": f"{rel.source_id}:{rel.relationship_type}:{rel.target_id}",
+                })
+
+        for cid in included_claim_ids:
+            references.append({"target_type": "claim", "target_id": cid})
+
+        return list(dict.fromkeys(chunk_ids)), references
+
+    def _resolve_citations(
+        self,
+        chunk_ids: list[str],
+        references: list[dict],
     ) -> tuple[list[Citation], list[dict[str, str]]]:
         citations: list[Citation] = []
         citation_warnings: list[dict[str, str]] = []
-        if included_chunk_ids:
+        if chunk_ids:
             try:
-                citations = resolve_chunk_citations(self.graph_store, self.graph_name, included_chunk_ids)
+                citations = resolve_chunk_citations(self.graph_store, self.graph_name, chunk_ids)
             except Exception:
                 citation_warnings.append({"code": "citation_resolution_failed", "stage": "chunk"})
-        references = [
-            *({"target_type": "entity", "target_id": eid} for eid in included_entity_ids),
-            *({"target_type": "relationship", "target_id": rkey} for rkey in included_rel_keys),
-            *({"target_type": "claim", "target_id": cid} for cid in included_claim_ids),
-        ]
         if references:
             try:
                 citations.extend(resolve_reference_citations(self.graph_store, self.graph_name, references))
@@ -325,6 +376,9 @@ class MixedContextBuilder:
                 if key in seen:
                     continue
                 seen.add(key)
+                has_chunks = "source_chunk_ids" in record
+                raw_chunks = record.get("source_chunk_ids") or []
+                chunk_ids = tuple(str(cid).strip() for cid in raw_chunks if str(cid).strip())
                 rels.append(
                     RelationshipCandidate(
                         source_id=source_id,
@@ -335,6 +389,8 @@ class MixedContextBuilder:
                         description=str(record.get("description", "")),
                         weight=float(record.get("weight", 1.0) or 1.0),
                         direction=str(record.get("dir", "")),
+                        source_chunk_ids=chunk_ids,
+                        has_source_chunk_ids=has_chunks,
                     )
                 )
         return rels
@@ -349,27 +405,51 @@ class MixedContextBuilder:
             )
         )
 
-    def _collect_text_units(self, chunk_ids: list[str], entity_ids: list[str]) -> list[TextUnitCandidate]:
+    def _collect_text_units(self, entity_context_rows: list[dict], entity_ids: list[str]) -> list[TextUnitCandidate]:
+        chunk_ids = self._collect_chunk_ids(entity_context_rows)
         if not chunk_ids:
             return []
-        rows = self.graph_store.execute_query(
-            """
-            UNWIND $chunk_ids AS cid
-            MATCH (c:Chunk {id: cid, graph_name: $graph_name})
-            OPTIONAL MATCH (c)-[:FROM_CHUNK]->(e:__Entity__ {graph_name: $graph_name})
-            WITH c, collect(DISTINCT coalesce(e.human_readable_id, e.canonical_key, e.id)) AS linked_entities
-            RETURN c.id AS chunk_id, c.text AS text, linked_entities
-            """,
-            {"chunk_ids": chunk_ids, "graph_name": self.graph_name},
-        )
-        entity_set = set(entity_ids)
-        candidates: list[TextUnitCandidate] = []
-        for row in rows:
-            text = row.get("text", "")
-            if not text:
-                continue
-            coverage = len(set(row.get("linked_entities", [])) & entity_set)
-            candidates.append(TextUnitCandidate(chunk_id=row["chunk_id"], text=text, coverage=max(coverage, 1)))
+        inline_text: dict[str, str] = {}
+        inline_entities: dict[str, set[str]] = {}
+        for row in entity_context_rows:
+            row_cids = [str(raw).strip() for raw in (row.get("source_chunk_ids") or []) if str(raw).strip()]
+            row_texts = row.get("source_text") or []
+            eid = str(row.get("entity_id") or "")
+            if len(row_cids) == len(row_texts):
+                for cid, text in zip(row_cids, row_texts, strict=True):
+                    if isinstance(text, str) and text:
+                        inline_text.setdefault(cid, text)
+                        if eid:
+                            inline_entities.setdefault(cid, set()).add(eid)
+
+        missing_ids = [cid for cid in chunk_ids if cid not in inline_text]
+        candidates: list[TextUnitCandidate] = [
+            TextUnitCandidate(
+                chunk_id=cid,
+                text=inline_text[cid],
+                coverage=max(len(inline_entities.get(cid, ())), 1),
+            )
+            for cid in chunk_ids
+            if cid in inline_text
+        ]
+        if missing_ids:
+            rows = self.graph_store.execute_query(
+                """
+                UNWIND $chunk_ids AS cid
+                MATCH (c:Chunk {id: cid, graph_name: $graph_name})
+                OPTIONAL MATCH (c)-[:FROM_CHUNK]->(e:__Entity__ {graph_name: $graph_name})
+                WITH c, collect(DISTINCT coalesce(e.human_readable_id, e.canonical_key, e.id)) AS linked_entities
+                RETURN c.id AS chunk_id, c.text AS text, linked_entities
+                """,
+                {"chunk_ids": missing_ids, "graph_name": self.graph_name},
+            )
+            entity_set = set(entity_ids)
+            for row in rows:
+                text = row.get("text", "")
+                if not text:
+                    continue
+                coverage = len(set(row.get("linked_entities", [])) & entity_set)
+                candidates.append(TextUnitCandidate(chunk_id=row["chunk_id"], text=text, coverage=max(coverage, 1)))
         return candidates
 
     def _collect_community_reports(

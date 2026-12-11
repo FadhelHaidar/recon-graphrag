@@ -3,11 +3,31 @@
 from __future__ import annotations
 
 import json
+import re
 
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.models.artifacts import Citation, citation_excerpt
 
 _INTERNAL_METADATA_KEYS = {"embedding", "graph_name", "id", "text", "text_hash", "created", "updated"}
+_REL_TYPE_SEGMENT_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
+def _parse_relationship_endpoint_key(key: str) -> list[tuple[str, str, str]]:
+    """Parse ``source:REL_TYPE:target`` keys while preserving colons in entity IDs."""
+    parts = key.split(":")
+    if len(parts) < 3:
+        return []
+    indices = [i for i in range(1, len(parts) - 1) if _REL_TYPE_SEGMENT_RE.fullmatch(parts[i])]
+    if not indices:
+        return []
+    candidates: list[tuple[str, str, str]] = []
+    for idx in indices:
+        source = ":".join(parts[:idx]).strip()
+        rel_type = parts[idx].strip()
+        target = ":".join(parts[idx + 1 :]).strip()
+        if source and rel_type and target:
+            candidates.append((source, rel_type, target))
+    return candidates
 
 
 def resolve_entity_citations(graph_store: GraphStore, entity_ids: list[str], graph_name: str) -> list[Citation]:
@@ -21,9 +41,9 @@ def _entity_chunk_ids(graph_store: GraphStore, graph_name: str, entity_ids: list
     rows = graph_store.execute_query(
         """
         UNWIND $entity_ids AS eid
-        MATCH (c:Chunk {graph_name: $graph_name})-[:FROM_CHUNK]->
-              (e:__Entity__ {graph_name: $graph_name})
+        MATCH (e:__Entity__ {graph_name: $graph_name})
         WHERE e.id = eid OR e.canonical_key = eid OR e.human_readable_id = eid
+        MATCH (c:Chunk {graph_name: $graph_name})-[:FROM_CHUNK]->(e)
         RETURN DISTINCT c.id AS chunk_id
         """,
         {"entity_ids": entity_ids, "graph_name": graph_name},
@@ -91,25 +111,58 @@ def _relationship_chunk_ids(
 ) -> list[str]:
     if not relationship_keys:
         return []
-    rows = graph_store.execute_query(
-        """
-        MATCH (source:__Entity__ {graph_name: $graph_name})-[r]->
-              (target:__Entity__ {graph_name: $graph_name})
-        WITH r,
-             coalesce(source.human_readable_id, source.canonical_key, source.id)
-               + ':' + type(r) + ':'
-               + coalesce(target.human_readable_id, target.canonical_key, target.id)
-             AS endpoint_key
-        WHERE r.human_readable_id IN $relationship_keys
-           OR r.canonical_key IN $relationship_keys
-           OR r.id IN $relationship_keys
-           OR endpoint_key IN $relationship_keys
-        UNWIND coalesce(r.source_chunk_ids, []) AS chunk_id
-        RETURN DISTINCT chunk_id
-        """,
-        {"graph_name": graph_name, "relationship_keys": relationship_keys},
-    )
-    return [row["chunk_id"] for row in rows if row.get("chunk_id")]
+    triples: list[dict[str, str]] = []
+    direct_keys: list[str] = []
+    for key in relationship_keys:
+        if parsed := _parse_relationship_endpoint_key(key):
+            for source, rel_type, target in parsed:
+                triples.append({"source": source, "rel_type": rel_type, "target": target, "key": key})
+        else:
+            direct_keys.append(key)
+
+    chunk_ids: list[str] = []
+    if triples:
+        rows = graph_store.execute_query(
+            """
+            UNWIND $triples AS t
+            MATCH (source:__Entity__ {graph_name: $graph_name})
+            WHERE source.human_readable_id = t.source
+               OR source.canonical_key = t.source
+               OR source.id = t.source
+            MATCH (source)-[r]->(target:__Entity__ {graph_name: $graph_name})
+            WHERE type(r) = t.rel_type
+              AND (target.human_readable_id = t.target
+                   OR target.canonical_key = t.target
+                   OR target.id = t.target)
+            UNWIND coalesce(r.source_chunk_ids, []) AS chunk_id
+            RETURN DISTINCT chunk_id
+            """,
+            {"graph_name": graph_name, "triples": triples},
+        )
+        chunk_ids.extend(row["chunk_id"] for row in rows if row.get("chunk_id"))
+
+    if direct_keys:
+        rows = graph_store.execute_query(
+            """
+            MATCH (source:__Entity__ {graph_name: $graph_name})-[r]->
+                  (target:__Entity__ {graph_name: $graph_name})
+            WITH r,
+                 coalesce(source.human_readable_id, source.canonical_key, source.id)
+                   + ':' + type(r) + ':'
+                   + coalesce(target.human_readable_id, target.canonical_key, target.id)
+                 AS endpoint_key
+            WHERE r.human_readable_id IN $relationship_keys
+               OR r.canonical_key IN $relationship_keys
+               OR r.id IN $relationship_keys
+               OR endpoint_key IN $relationship_keys
+            UNWIND coalesce(r.source_chunk_ids, []) AS chunk_id
+            RETURN DISTINCT chunk_id
+            """,
+            {"graph_name": graph_name, "relationship_keys": direct_keys},
+        )
+        chunk_ids.extend(row["chunk_id"] for row in rows if row.get("chunk_id"))
+
+    return list(dict.fromkeys(chunk_ids))
 
 
 def resolve_reference_citations(

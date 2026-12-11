@@ -195,9 +195,8 @@ local_result = await local_search.search(
     top_k=10,
 )
 
-# Broad overview using community reports
+# Broad overview using community reports (defaults to static coarsest; set dynamic_community_selection=True to walk levels)
 global_search = GlobalSearchRetriever(store, llm)
-# Omitting community_level selects community reports dynamically per query.
 global_result = await global_search.search("What are the main themes?")
 
 # Hybrid detail + context

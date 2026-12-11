@@ -186,11 +186,11 @@ def make_retriever(db_latency, llm_latency, embed_latency, repair):
     )
     original = retriever._invoke_llm
 
-    async def invoke(prompt, state, max_llm_calls, call_lock, phase):
+    async def invoke(prompt, state, max_llm_calls, call_lock, phase, **kwargs):
         phase_token = _phase.set(phase)
         try:
             with _active.get().span(f"invoke.{phase}"):
-                return await original(prompt, state, max_llm_calls, call_lock, phase)
+                return await original(prompt, state, max_llm_calls, call_lock, phase, **kwargs)
         finally:
             _phase.reset(phase_token)
     retriever._invoke_llm = invoke
@@ -245,7 +245,8 @@ async def run_benchmark(*, db_latency: float = .05, llm_latency: float = LLM_LAT
     # Own this loop: setting a default executor is intentionally not a library API.
     executor = ThreadPoolExecutor(max_workers=workers)
     asyncio.get_running_loop().set_default_executor(executor)
-    TiktokenTokenCounter().count("warm")
+    with suppress(ImportError):
+        TiktokenTokenCounter().count("warm")
     rows = []
     gaps = []
     started = asyncio.Event()

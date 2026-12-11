@@ -67,13 +67,15 @@ class HybridEntityRetriever:
 
         candidate_k = top_k * effective_search_ratio
         filters = {"graph_name": self.graph_name}
-        vector_rows = await asyncio.to_thread(
-            self.graph_store.vector_search,
-            self.vector_index_name, query_vector, candidate_k, label="__Entity__", filters=filters,
-        )
-        keyword_rows = await asyncio.to_thread(
-            self.graph_store.keyword_search,
-            self.fulltext_index_name, query_text, candidate_k, label="__Entity__", filters=filters,
+        vector_rows, keyword_rows = await asyncio.gather(
+            asyncio.to_thread(
+                self.graph_store.vector_search,
+                self.vector_index_name, query_vector, candidate_k, label="__Entity__", filters=filters,
+            ),
+            asyncio.to_thread(
+                self.graph_store.keyword_search,
+                self.fulltext_index_name, query_text, candidate_k, label="__Entity__", filters=filters,
+            ),
         )
         matches = merge_hybrid_scores(vector_rows, keyword_rows, top_k, ranker=ranker, alpha=alpha)
         if not matches:

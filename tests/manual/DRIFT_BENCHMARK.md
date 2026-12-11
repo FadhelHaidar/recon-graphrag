@@ -148,6 +148,20 @@ The 5 actions come from two rounds selecting two questions each, plus the primer
 Fingerprints differ from the historical ones because the scheduler selects
 different questions; that is expected, not a regression signal.
 
+### Optimized pipeline update (deferred resolution + single-search HyDE)
+
+After deferred DRIFT citation/graph resolution, inline chunk reuse, single-search
+HyDE, and batch round embeddings (still pinning `action_concurrency=3` inside
+`make_retriever`), the same zero-latency harness reports:
+
+| Property | Isolated | Shared + repair + graph |
+| --- | --- | --- |
+| actions (incl. primer) | 5 | 5 |
+| LLM calls | 7 | 8 |
+| DB calls | 28 | 29 |
+| repeated DB calls | 16 | 16 |
+| embed calls | 5 | 5 |
+
 ## Proposed live validation — not authorized or run
 
 The user requested a bounded plan, not permission to spend. Proposed envelope:

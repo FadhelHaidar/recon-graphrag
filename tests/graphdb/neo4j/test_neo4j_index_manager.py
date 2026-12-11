@@ -255,3 +255,20 @@ def test_drop_indexes_keeps_the_generation_constraint():
     manager._drop_indexes()
 
     assert not any("DROP CONSTRAINT" in query for query, _ in store.calls)
+
+
+def test_create_indexes_creates_composite_property_indexes():
+    store = FakeGraphStore()
+    manager = IndexManager(cast(GraphStore, store), embedding_dim=42)
+
+    manager.create_indexes()
+
+    prop_index_queries = [query for query, _ in store.calls if query.startswith("CREATE INDEX ")]
+    assert prop_index_queries == [
+        "CREATE INDEX chunk_graph_id_idx IF NOT EXISTS FOR (c:Chunk) ON (c.graph_name, c.id)",
+        "CREATE INDEX entity_graph_id_idx IF NOT EXISTS FOR (e:__Entity__) ON (e.graph_name, e.id)",
+        "CREATE INDEX entity_graph_canonical_idx IF NOT EXISTS FOR (e:__Entity__) ON (e.graph_name, e.canonical_key)",
+        "CREATE INDEX entity_graph_hrid_idx IF NOT EXISTS FOR (e:__Entity__) ON (e.graph_name, e.human_readable_id)",
+        "CREATE INDEX claim_graph_id_idx IF NOT EXISTS FOR (c:Claim) ON (c.graph_name, c.id)",
+        "CREATE INDEX community_graph_level_idx IF NOT EXISTS FOR (c:Community) ON (c.graph_name, c.level)",
+    ]

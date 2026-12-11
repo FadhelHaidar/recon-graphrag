@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 from recon_graphrag.retrieval.citations import (
+    _parse_relationship_endpoint_key,
     resolve_claim_citations,
     resolve_entity_citations,
     resolve_reference_citations,
@@ -23,13 +24,18 @@ class RecordingStore:
         self.chunks_by_ref = chunks_by_ref
         self.selections: list[tuple[str, Any]] = []
         self.materializations: list[list[str]] = []
+        self.executed_queries: list[tuple[str, dict]] = []
 
     def execute_query(self, query: str, params: dict | None = None) -> list[dict]:
         params = params or {}
+        self.executed_queries.append((query, params))
         if "entity_ids" in params:
             kind, refs = "entity", params["entity_ids"]
         elif "claim_ids" in params:
             kind, refs = "claim", params["claim_ids"]
+        elif "triples" in params:
+            kind = "relationship"
+            refs = list(dict.fromkeys(triple["key"] for triple in params["triples"]))
         elif "relationship_keys" in params:
             kind, refs = "relationship", params["relationship_keys"]
         else:  # pragma: no cover - guards the fake against schema drift
@@ -173,3 +179,40 @@ def test_storage_row_order_is_kept_inside_a_category():
         "c-claim",
         "c-rel",
     ]
+
+
+def test_parse_relationship_endpoint_key_preserves_colons_in_entity_ids():
+    assert _parse_relationship_endpoint_key("person:alice:WORKS_AT:org:acme") == [
+        ("person:alice", "WORKS_AT", "org:acme")
+    ]
+    assert _parse_relationship_endpoint_key("rel:direct-uuid-123") == []
+
+
+def test_anchored_endpoint_vs_direct_relationship_key_queries():
+    chunks = {
+        "person:alice:WORKS_AT:org:acme": ["c-endpoint"],
+        "rel:direct-uuid-123": ["c-direct"],
+    }
+    store = RecordingStore(chunks)
+
+    citations = resolve_relationship_citations(
+        cast(Any, store),
+        "graph",
+        ["person:alice:WORKS_AT:org:acme", "rel:direct-uuid-123"],
+    )
+
+    assert [c.chunk_id for c in citations] == ["c-endpoint", "c-direct"]
+    assert len(store.executed_queries) == 2
+    triples_query, triples_params = store.executed_queries[0]
+    assert "MATCH (source:__Entity__ {graph_name: $graph_name})" in triples_query
+    assert triples_params["triples"] == [
+        {
+            "source": "person:alice",
+            "rel_type": "WORKS_AT",
+            "target": "org:acme",
+            "key": "person:alice:WORKS_AT:org:acme",
+        }
+    ]
+    direct_query, direct_params = store.executed_queries[1]
+    assert "IN $relationship_keys" in direct_query
+    assert direct_params["relationship_keys"] == ["rel:direct-uuid-123"]

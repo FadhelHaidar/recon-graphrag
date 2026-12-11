@@ -65,7 +65,13 @@ def test_report_write_locks_and_preserves_exact_text_vector():
     assert params["lock_token"]
     stored_text = report_to_text(report)
     assert params["report_text"] == stored_text
+    assert "c.summary = $summary" in query
+    assert params["summary"] == "Summary"
     assert params["report_text_fingerprint"] == report_embedding_fingerprint(report.title, stored_text)
+
+    empty_summary_store = RecordingStore([[{"written": 1}]])
+    assert empty_summary_store.store_community_report(_report(summary=""), "graph-a") is True
+    assert empty_summary_store.calls[-1][1]["summary"] == ""
 
 
 def test_report_write_guards_generation_and_returns_rejection():

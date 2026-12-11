@@ -58,16 +58,13 @@ Some reports above use temporary keys. Use these keys only in the
 """
 
 ACTION_PROMPT = """\
-You are refining an answer using local graph context.
+You are answering a follow-up question using local graph context.
 
 ## Original Question
 {query}
 {conversation_history}
 ## Follow-up Question
 {action_query}
-
-## Parent Answer
-{parent_answer}
 
 ## Local Context
 {local_context}
@@ -94,6 +91,47 @@ JSON format:
 
 If the context doesn't help, set score to 0.
 """
+
+
+def _drift_response_schema(name: str, *, include_report_ids: bool) -> dict:
+    properties = {
+        "answer": {"type": "string"},
+        "score": {"type": "number"},
+        "follow_ups": {"type": "array", "items": {"type": "string"}},
+        "references": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "target_id": {"type": "string"},
+                    "target_type": {"type": "string", "enum": ["entity", "relationship", "claim"]},
+                },
+                "required": ["target_id", "target_type"],
+                "additionalProperties": False,
+            },
+        },
+    }
+    required = ["answer", "score", "follow_ups", "references"]
+    if include_report_ids:
+        properties["report_ids"] = {"type": "array", "items": {"type": "string"}}
+        required.append("report_ids")
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": name,
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": properties,
+                "required": required,
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+DRIFT_PRIMER_RESPONSE_FORMAT = _drift_response_schema("drift_primer_response", include_report_ids=True)
+DRIFT_ACTION_RESPONSE_FORMAT = _drift_response_schema("drift_action_response", include_report_ids=False)
 
 REDUCE_PROMPT = """\
 You are synthesizing multiple partial answers into a comprehensive final answer.

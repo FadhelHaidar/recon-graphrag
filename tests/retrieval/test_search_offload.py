@@ -170,7 +170,10 @@ class BlockingGlobalStore(DynamicGraphStore, BlockingCalls):
         BlockingCalls.__init__(self)
 
     def execute_query(self, query, params=None):
-        self.block("global_query")
+        if "PARENT_COMMUNITY" in query or (params and "parent_ids" in params):
+            self.block("child_reports")
+        else:
+            self.block("global_query")
         if "FROM_CHUNK" in query:
             return [{"chunk_id": "chunk:1"}]
         return super().execute_query(query, params)
@@ -237,7 +240,7 @@ async def test_global_dynamic_report_child_and_citation_reads_run_off_the_loop()
     store = BlockingGlobalStore([root, child], {("root", 0): [child]})
     retriever = GlobalSearchRetriever(cast(Any, store), cast(Any, DynamicLLM()))
 
-    result = await with_heartbeat(retriever.search("q"))
+    result = await with_heartbeat(retriever.search("q", dynamic_community_selection=True))
 
     store.assert_offloaded("global_query", "child_reports", "chunk_citations")
     assert result.metadata["selection_mode"] == "dynamic"

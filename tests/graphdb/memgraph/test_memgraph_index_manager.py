@@ -485,3 +485,31 @@ def test_verify_uses_directed_relationship_count():
     assert len(rel_queries) == 1
     assert "MATCH ()-[r]->()" in rel_queries[0]
     assert "MATCH ()-[r]-()" not in rel_queries[0]
+
+
+def test_create_indexes_creates_property_indexes_and_ignores_already_exists():
+    class AlreadyExistsStore(FakeGraphStore):
+        def execute_query(self, query: str, parameters: dict | None = None):
+            stripped = query.strip()
+            if stripped == "CREATE INDEX ON :Chunk(id)":
+                self.calls.append((stripped, parameters or {}))
+                raise RuntimeError("Index on :Chunk(id) already exists.")
+            return super().execute_query(query, parameters)
+
+    store = AlreadyExistsStore()
+    manager = IndexManager(cast(GraphStore, store), embedding_dim=42)
+
+    manager.create_indexes()
+
+    prop_index_queries = [q for q, _ in store.calls if q.startswith("CREATE INDEX ON ")]
+    assert prop_index_queries == [
+        "CREATE INDEX ON :Chunk(id)",
+        "CREATE INDEX ON :Chunk(graph_name)",
+        "CREATE INDEX ON :__Entity__(id)",
+        "CREATE INDEX ON :__Entity__(canonical_key)",
+        "CREATE INDEX ON :__Entity__(human_readable_id)",
+        "CREATE INDEX ON :__Entity__(graph_name)",
+        "CREATE INDEX ON :Claim(id)",
+        "CREATE INDEX ON :Community(graph_name)",
+        "CREATE INDEX ON :Community(level)",
+    ]

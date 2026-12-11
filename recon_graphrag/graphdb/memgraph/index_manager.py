@@ -30,6 +30,7 @@ class IndexManager(_BaseIndexManager):
             embedding_property=self.config.community_report_embedding_property, vector_indexes=vector_indexes,
         )
         self._create_constraints()
+        self._create_property_indexes()
 
     def _inspect_indexes(self) -> list[dict]:
         try:
@@ -157,6 +158,24 @@ class IndexManager(_BaseIndexManager):
 
     def _uid_constraint_cypher(self, label: str) -> str:
         return f"CREATE CONSTRAINT ON (n:{label}) ASSERT n.uid IS UNIQUE"
+
+    def _create_property_indexes(self) -> None:
+        for statement in (
+            "CREATE INDEX ON :Chunk(id)",
+            "CREATE INDEX ON :Chunk(graph_name)",
+            "CREATE INDEX ON :__Entity__(id)",
+            "CREATE INDEX ON :__Entity__(canonical_key)",
+            "CREATE INDEX ON :__Entity__(human_readable_id)",
+            "CREATE INDEX ON :__Entity__(graph_name)",
+            "CREATE INDEX ON :Claim(id)",
+            "CREATE INDEX ON :Community(graph_name)",
+            "CREATE INDEX ON :Community(level)",
+        ):
+            try:
+                self.graph_store.execute_query(statement)
+            except Exception as exc:
+                if "already exists" not in str(exc).lower():
+                    raise
 
     def verify(self) -> None:
         """Print current Memgraph indexes, node counts, and relationship counts."""

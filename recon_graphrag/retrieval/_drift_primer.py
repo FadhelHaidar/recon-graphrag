@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from recon_graphrag.models.types import SearchResult
 from recon_graphrag.retrieval._drift_helpers import (
+    DRIFT_PRIMER_RESPONSE_FORMAT,
     FALLBACK_ANSWER_PROMPT,
     HYDE_PROMPT,
     PRIMER_PROMPT,
@@ -33,6 +34,25 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+_SAMPLE_EMBEDDED_REPORTS_QUERY = """
+MATCH (c:Community {graph_name: $graph_name})
+WHERE ($level IS NULL OR c.level = $level)
+  AND c.report_embedding IS NOT NULL
+  AND coalesce(c.report_status, 'success') <> 'failed'
+  AND c.report_text <> ''
+RETURN c.id AS id, c.level AS level, c.report_text AS report_text
+ORDER BY c.id
+LIMIT 5
+"""
+
+
+def _sample_embedded_reports(retriever: DriftSearchRetriever, resolved_level: int | None) -> list[dict]:
+    return retriever.graph_store.execute_query(
+        _SAMPLE_EMBEDDED_REPORTS_QUERY,
+        {"graph_name": retriever.graph_name, "level": resolved_level},
+    )
+
+
 async def run_primer_phase(
     retriever: DriftSearchRetriever,
     query: str,
@@ -47,23 +67,50 @@ async def run_primer_phase(
     unrestricted: bool,
     embed_cache: dict[str, list[float]] | None = None,
 ) -> dict:
-    """Embed query, search community reports, and parse primer JSON."""
-    if query_vector is None:
-        phase_start = time.monotonic()
-        try:
-            query_vector = await retriever._embed_cached(query, embed_cache)
-        except Exception as error:
-            state.failures.append(f"query embedding failed: {error}")
-            return {"fallback": True, "fallback_reason": "query_embedding_failed"}
-        logger.debug("drift phase=embed ms=%d", int((time.monotonic() - phase_start) * 1000))
-
+    """Search community reports (via single-search HyDE when enabled) and parse primer JSON."""
     if resolved_level is None and not unrestricted:
         return {"fallback": True, "fallback_reason": "no_community_level", "query_vector": query_vector}
+
+    search_vector: list[float] | None = None
+    reports: list[dict] = []
+
+    if config.use_hyde:
+        phase_start = time.monotonic()
+        try:
+            samples = await asyncio.to_thread(_sample_embedded_reports, retriever, resolved_level)
+        except Exception as error:
+            state.failures.append(f"report sample query failed: {error}")
+            samples = []
+
+        if samples:
+            rng = _random.Random(zlib.crc32(query.encode("utf-8")))
+            template_text = rng.choice(samples).get("report_text", "")
+            hyde_prompt = HYDE_PROMPT.format(query=query, template_report=template_text)
+            try:
+                hypothetical = (
+                    await retriever._invoke_llm(hyde_prompt, state, config.max_llm_calls, call_lock, "hyde")
+                ).content
+                search_vector = await retriever._embed_cached(hypothetical, embed_cache)
+            except Exception as error:
+                state.failures.append(f"HyDE failed: {error}")
+                search_vector = None
+        logger.debug("drift phase=hyde ms=%d", int((time.monotonic() - phase_start) * 1000))
+
+    if search_vector is None:
+        if query_vector is None:
+            phase_start = time.monotonic()
+            try:
+                query_vector = await retriever._embed_cached(query, embed_cache)
+            except Exception as error:
+                state.failures.append(f"query embedding failed: {error}")
+                return {"fallback": True, "fallback_reason": "query_embedding_failed"}
+            logger.debug("drift phase=embed ms=%d", int((time.monotonic() - phase_start) * 1000))
+        search_vector = query_vector
 
     try:
         reports = await asyncio.to_thread(
             retriever.graph_store.vector_search_community_reports,
-            query_vector=query_vector,
+            query_vector=search_vector,
             graph_name=retriever.graph_name,
             top_k=primer_top_k,
             level=resolved_level,
@@ -74,15 +121,6 @@ async def run_primer_phase(
 
     if not reports:
         return {"fallback": True, "fallback_reason": "no_report_results", "query_vector": query_vector}
-
-    if config.use_hyde:
-        phase_start = time.monotonic()
-        reports = await retriever._hyde_rerank(
-            query, reports, query_vector, state, config, call_lock, resolved_level, primer_top_k, embed_cache=embed_cache
-        )
-        logger.debug("drift phase=hyde ms=%d reports=%d", int((time.monotonic() - phase_start) * 1000), len(reports))
-        if not reports:
-            return {"fallback": True, "fallback_reason": "hyde_rerank_failed", "query_vector": query_vector}
 
     state.primer_reports = reports
     report_keys = primer_report_keys(reports) if unrestricted else None
@@ -99,9 +137,21 @@ async def run_primer_phase(
             conversation_history=format_history(conversation_history),
         )
         try:
-            response = await retriever._invoke_llm(prompt, state, config.max_llm_calls, call_lock, "primer")
+            response = await retriever._invoke_llm(
+                prompt,
+                state,
+                config.max_llm_calls,
+                call_lock,
+                "primer",
+                response_format=DRIFT_PRIMER_RESPONSE_FORMAT,
+            )
             data = await retriever._parse_json_strict(
-                response.content, state, phase="primer", max_llm_calls=config.max_llm_calls, call_lock=call_lock
+                response.content,
+                state,
+                phase="primer",
+                max_llm_calls=config.max_llm_calls,
+                call_lock=call_lock,
+                response_format=DRIFT_PRIMER_RESPONSE_FORMAT,
             )
         except Exception as error:
             state.failures.append(f"primer LLM failed: {error}")
@@ -186,7 +236,7 @@ async def primer_with_folds(
     call_lock: asyncio.Lock,
     report_keys: _PrimerReportKeys | None,
 ) -> tuple[dict, list[dict] | None]:
-    """Run primer folds concurrently and combine follow-ups and selected reports."""
+    """Run primer folds concurrently and combine answers, follow-ups, and selected reports."""
     folds = retriever._split_into_folds(reports, config.primer_folds)
 
     async def _process_fold(fold_reports: list[dict]) -> dict | None:
@@ -196,16 +246,28 @@ async def primer_with_folds(
             conversation_history=format_history(conversation_history),
         )
         try:
-            response = await retriever._invoke_llm(prompt, state, config.max_llm_calls, call_lock, "primer_fold")
+            response = await retriever._invoke_llm(
+                prompt,
+                state,
+                config.max_llm_calls,
+                call_lock,
+                "primer_fold",
+                response_format=DRIFT_PRIMER_RESPONSE_FORMAT,
+            )
             return await retriever._parse_json_strict(
-                response.content, state, phase="primer", max_llm_calls=config.max_llm_calls, call_lock=call_lock
+                response.content,
+                state,
+                phase="primer",
+                max_llm_calls=config.max_llm_calls,
+                call_lock=call_lock,
+                response_format=DRIFT_PRIMER_RESPONSE_FORMAT,
             )
         except Exception as error:
             state.failures.append(f"primer fold LLM failed: {error}")
             return None
 
     results = await asyncio.gather(*[_process_fold(f) for f in folds])
-    best_data, best_score = None, -1.0
+    valid_folds: list[dict] = []
     all_follow_ups: list[str] = []
     all_report_ids: list[str] = []
     all_references: list[dict] = []
@@ -215,9 +277,7 @@ async def primer_with_folds(
     for data, fold_reports in zip(results, folds, strict=True):
         if data is None:
             continue
-        score = float(data.get("score", 0))
-        if score > best_score:
-            best_score, best_data = score, data
+        valid_folds.append(data)
         all_follow_ups.extend(data.get("follow_ups", []))
         report_ids = data.get("report_ids", [])
         all_report_ids.extend(report_ids)
@@ -235,7 +295,7 @@ async def primer_with_folds(
             for report in (explicit_reports if all_report_ids else seen_reports)
         }.values())
 
-    if best_data is None:
+    if not valid_folds:
         return {
             "answer": "No relevant information found.",
             "score": 0,
@@ -244,10 +304,26 @@ async def primer_with_folds(
             "references": [],
         }, selected_reports
 
-    best_data["follow_ups"] = list(dict.fromkeys(all_follow_ups))
-    best_data["report_ids"] = list(dict.fromkeys(all_report_ids))
-    best_data["references"] = all_references
-    return best_data, selected_reports
+    best_score = max(float(item.get("score", 0)) for item in valid_folds)
+    positive_answers = [
+        item["answer"].strip()
+        for item in sorted(valid_folds, key=lambda d: -float(d.get("score", 0)))
+        if float(item.get("score", 0)) > 0 and isinstance(item.get("answer"), str) and item["answer"].strip()
+    ]
+    if not positive_answers:
+        positive_answers = [
+            item["answer"].strip()
+            for item in sorted(valid_folds, key=lambda d: -float(d.get("score", 0)))
+            if isinstance(item.get("answer"), str) and item["answer"].strip()
+        ]
+    combined_answer = "\n\n".join(dict.fromkeys(positive_answers)) or "No relevant information found."
+    return {
+        "answer": combined_answer,
+        "score": best_score,
+        "follow_ups": list(dict.fromkeys(all_follow_ups)),
+        "report_ids": list(dict.fromkeys(all_report_ids)),
+        "references": all_references,
+    }, selected_reports
 
 
 async def run_fallback_search(

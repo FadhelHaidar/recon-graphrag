@@ -238,22 +238,38 @@ class GraphEvidenceBuilder:
         if not selected or self.graph_store is None:
             return
 
+        valid_selected: list[tuple[str, int]] = []
         for community_id, level in selected:
             if level is None:
                 self._warnings.append({"code": "community_level_unknown", "community_id": community_id})
                 continue
-            try:
-                rows = await asyncio.to_thread(
+            valid_selected.append((community_id, level))
+        if not valid_selected:
+            return
+
+        results = await asyncio.gather(
+            *(
+                asyncio.to_thread(
                     self.graph_store.fetch_community_member_graph,
-                    self.graph_name, community_id, level=level, member_limit=self.member_limit,
+                    self.graph_name,
+                    community_id,
+                    level=level,
+                    member_limit=self.member_limit,
                 )
-            except Exception as exc:  # noqa: BLE001 - evidence is best effort
+                for community_id, level in valid_selected
+            ),
+            return_exceptions=True,
+        )
+
+        for (community_id, level), outcome in zip(valid_selected, results, strict=True):
+            if isinstance(outcome, BaseException):
                 self._warnings.append({
                     "code": "community_expansion_failed",
                     "community_id": community_id,
-                    "error": f"{type(exc).__name__}: {exc}",
+                    "error": f"{type(outcome).__name__}: {outcome}",
                 })
                 continue
+            rows = outcome
 
             row = rows[0] if rows else {}
             members = list(row.get("members", []) or [])

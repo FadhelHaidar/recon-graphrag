@@ -19,11 +19,13 @@ async def embed_texts_concurrently(
     concurrency: int,
     desc: str,
     batch_size: int = _EMBED_API_BATCH_SIZE,
+    show_progress: bool = True,
 ) -> list[list[float] | Exception]:
     """Embed texts using provider batching when supported, with per-item fallback."""
     if not texts:
         return []
 
+    disable_progress = None if show_progress else True
     semaphore = asyncio.Semaphore(max(int(concurrency), 1))
     if not _can_batch_embed(embedder):
 
@@ -34,7 +36,7 @@ async def embed_texts_concurrently(
                 except Exception as exc:
                     return exc
 
-        return list(await tqdm_asyncio.gather(*[_embed_one(text) for text in texts], desc=desc, disable=None))
+        return list(await tqdm_asyncio.gather(*[_embed_one(text) for text in texts], desc=desc, disable=disable_progress))
 
     indexed = list(enumerate(texts))
     sub_batches = [indexed[start : start + batch_size] for start in range(0, len(indexed), batch_size)]
@@ -57,7 +59,7 @@ async def embed_texts_concurrently(
                         fallback.append((idx, item_exc))
                 return fallback
 
-    nested = await tqdm_asyncio.gather(*[_embed_sub_batch(chunk) for chunk in sub_batches], desc=desc, disable=None)
+    nested = await tqdm_asyncio.gather(*[_embed_sub_batch(chunk) for chunk in sub_batches], desc=desc, disable=disable_progress)
     ordered: list[list[float] | Exception | None] = [None] * len(texts)
     for chunk_results in nested:
         for idx, value in chunk_results:

@@ -952,3 +952,51 @@ def test_fetch_entity_context_custom_query_wins_over_ranking(store, fake_driver)
     query = fake_driver.session_obj.queries[-1]
     assert "RETURN node AS context_row" in query
     assert "source_score" not in query
+
+
+def test_raw_hits_below_width_skips_retry_for_vector_keyword_and_reports(store, fake_driver):
+    # Entity vector search: initial_width = 25, raw_hits = 1 -> no retry.
+    fake_driver.session_obj._next_results = [
+        FakeResult([{"id": 1, "score": 0.9, "raw_hits": 1}]),
+        FakeResult([{"id": 2, "score": 0.8}]),
+    ]
+    vec_rows = store.vector_search(
+        index_name="entity-embeddings", query_vector=[0.1, 0.2], k=5, filters={"graph_name": "graph-a"}
+    )
+    assert vec_rows == [{"id": 1, "score": 0.9}]
+    assert len(fake_driver.session_obj.queries) == 1
+
+    # Entity keyword search: initial_width = 25, raw_hits = 0 -> no retry.
+    fake_driver.session_obj.queries.clear()
+    fake_driver.session_obj._next_results = [
+        FakeResult([{"id": None, "score": None, "raw_hits": 0}]),
+        FakeResult([{"id": 2, "score": 0.8}]),
+    ]
+    kw_rows = store.keyword_search(
+        index_name="entity-names", query_text="alice", k=5, filters={"graph_name": "graph-a"}
+    )
+    assert kw_rows == []
+    assert len(fake_driver.session_obj.queries) == 1
+
+    # Community report search: initial_width = 15, raw_hits = 2 -> no retry.
+    fake_driver.session_obj.queries.clear()
+    fake_driver.session_obj._next_results = [
+        FakeResult([{"id": "r1", "level": 0, "report_text": "t", "rating": 5.0, "score": 0.8, "raw_hits": 2}]),
+        FakeResult([{"id": "r2", "level": 0, "report_text": "t2", "rating": 4.0, "score": 0.7}]),
+    ]
+    comm_rows = store.vector_search_community_reports([0.1, 0.2], "graph-a", top_k=3)
+    assert comm_rows == [{"id": "r1", "level": 0, "report_text": "t", "rating": 5.0, "score": 0.8}]
+    assert len(fake_driver.session_obj.queries) == 1
+
+
+def test_saturated_raw_hits_with_starved_matches_still_retries(store, fake_driver):
+    fake_driver.session_obj._next_results = [
+        FakeResult([{"id": 1, "score": 0.9, "raw_hits": 25}]),
+        FakeResult([{"id": 1, "score": 0.9}, {"id": 2, "score": 0.8}]),
+    ]
+    rows = store.vector_search(
+        index_name="entity-embeddings", query_vector=[0.1, 0.2], k=5, filters={"graph_name": "graph-a"}
+    )
+
+    assert len(fake_driver.session_obj.queries) == 2
+    assert rows == [{"id": 1, "score": 0.9}, {"id": 2, "score": 0.8}]
