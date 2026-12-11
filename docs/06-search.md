@@ -421,7 +421,10 @@ config = DriftSearchConfig(
 )
 ```
 
-Traversal keeps one shared pool of pending follow-up questions. Before each
+Traversal keeps one shared pool of pending follow-up questions. Each queued action
+stores its source answer score in `DriftAction.parent_score`. The primer seeds
+its follow-ups with the primer score; each action seeds its follow-ups with its
+own score. Before each
 round, the retriever sorts the pool by parent score DESC, depth ASC, and action
 ID ASC. It batch-embeds the round's selected questions, runs up to
 `actions_per_round` evaluations under `action_concurrency`, and adds new

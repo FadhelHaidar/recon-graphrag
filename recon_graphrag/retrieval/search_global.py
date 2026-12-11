@@ -643,11 +643,6 @@ class GlobalSearchRetriever:
         """
         return self.graph_store.execute_query(query, {"graph_name": self.graph_name, "keys": keys})
 
-    def _read_report_references(self, level: int, report_ids: list[str]) -> list[dict]:
-        if not report_ids:
-            return []
-        return self._read_report_references_batch([{"level": level, "id": rid} for rid in report_ids])
-
     @staticmethod
     def _shuffle(reports: list[dict], seed: int | None) -> list[dict]:
         shuffled = list(reports)
