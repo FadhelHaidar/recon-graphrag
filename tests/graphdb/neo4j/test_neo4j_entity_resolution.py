@@ -21,8 +21,6 @@ class FakeGraphStore:
             raise RuntimeError("There is no procedure with the name apoc.version")
         if "apoc.version" in query:
             return [{"version": "5.0"}]
-        if "RETURN count(node) AS merged_groups" in query:
-            return [{"merged_groups": 2}]
         if "apoc.refactor.mergeNodes" in query:
             return [{"merged_id": "4:abc"}]
         if "MATCH (e:__Entity__)" in query and "elementId(e) AS node_id" in query:
@@ -32,15 +30,6 @@ class FakeGraphStore:
     @contextmanager
     def _transaction(self):
         yield self
-
-    def create_vector_index(self, **kwargs):
-        pass
-
-    def create_fulltext_index(self, **kwargs):
-        pass
-
-    def upsert_vectors(self, **kwargs):
-        pass
 
 
 def test_neo4j_merge_requires_transaction_support():
@@ -945,7 +934,7 @@ async def test_neo4j_resolver_skips_when_apoc_unavailable():
     assert result["merged_groups"] == 0
 
 
-# _Neo4jEntityResolver — normalized + conflict properties (F7)
+# _Neo4jEntityResolver — normalized + conflict properties
 def _entity_row(node_id, entity_id, country=None):
     properties = {"name": "Bruce Wayne"}
     if country is not None:

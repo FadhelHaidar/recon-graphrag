@@ -1,4 +1,4 @@
-"""B04: entity identity is separate from the domain label.
+"""Entity identity is separate from the domain label.
 
 The writer used to merge on ``(:__Entity__:{label} {id, graph_name})``. A node
 that lacked the incoming domain label, or carried an older label, was therefore

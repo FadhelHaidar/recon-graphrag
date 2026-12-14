@@ -1,4 +1,4 @@
-"""F4: re-ingesting a document replaces what that document contributed."""
+"""Re-ingesting a document replaces what that document contributed."""
 
 from __future__ import annotations
 
@@ -512,7 +512,7 @@ def test_omitted_entity_without_provenance_fails_before_writes() -> None:
     assert legacy_node["descriptions"] == ["Legacy fact."]
 
 
-# B03: a retained claim must survive its source chunk being replaced.
+# A retained claim must survive its source chunk being replaced.
 # `_write_claims` MERGEs the claim and its new SOURCED_FROM edge before
 # `_reconcile` runs, so reconciliation must select stale claims by identity
 # only. Selecting them because the previous row named a removed chunk deletes
@@ -628,7 +628,7 @@ def test_claim_replacement_does_not_touch_other_graph() -> None:
     assert {params["graph_name"] for params in delete_params} == {"entity-graph"}
 
 
-# B06: references must resolve against the replacement's final chunks. Accepting
+# References must resolve against the replacement's final chunks. Accepting
 # the previous chunk set lets a claim or evidence link point at a chunk that
 # reconciliation then deletes, leaving a source that no longer exists.
 

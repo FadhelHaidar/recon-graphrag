@@ -227,7 +227,7 @@ async def test_text_columns_merge_llm_extraction_and_anchor(mapping, fake_writer
 
     doc = fake_writer.write_graph_document.call_args.args[0]
     entities = {e.canonical_key for e in doc.entities}
-    # Direct scoped keys plus LLM name-keyed entities. F7: the LLM's local IDs
+    # Direct scoped keys plus LLM name-keyed entities. The LLM's local IDs
     # are document-scoped, so they stay separate from the structured rows here
     # and merge later via resolution on real evidence.
     llm_keys = entities - {"Company:Acme Corp", "Product:Widget"}

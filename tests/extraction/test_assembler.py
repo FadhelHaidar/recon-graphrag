@@ -580,7 +580,7 @@ def test_graph_name_isolation_at_assembler_level():
     assert {e.id for e in doc_a.entities} != {e.id for e in doc_b.entities}
 
 
-# F7 identity scoping: extracted local IDs are not global identity
+# Identity scoping: extracted local IDs are not global identity
 def _single_doc(
     chunk_id: str, nodes: list[ExtractedNode], relationships=None
 ) -> dict[str, GraphExtraction]:
@@ -651,7 +651,7 @@ def test_relationship_endpoints_map_to_extracted_nodes():
 
 
 def test_relationship_falls_back_to_legacy_key_for_unknown_endpoint():
-    """Endpoints with no matching node keep the pre-F7 global raw-ID mapping."""
+    """Endpoints with no matching node keep the global raw-ID mapping."""
     assembler = GraphDocumentAssembler()
     chunks = [TextChunk(id="c1", text="...", index=0, metadata={})]
     extractions = {

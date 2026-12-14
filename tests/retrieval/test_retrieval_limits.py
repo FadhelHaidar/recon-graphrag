@@ -1,4 +1,4 @@
-"""F9 Phase 1: per-seed relationship/source limits in the shared retrieval query.
+"""Per-seed relationship/source limits in the shared retrieval query.
 
 The retrieval queries bound relationship and source expansion inside Cypher so a
 hub entity's degree cannot decide how many rows cross into Python. These tests
@@ -271,7 +271,7 @@ async def test_drift_search_limits_are_configurable():
 
 
 def test_ranked_source_selection_ignores_a_vector_built_from_other_text() -> None:
-    """B07 defense in depth: a mismatched text fingerprint cannot rank.
+    """Defense in depth: a mismatched text fingerprint cannot rank.
 
     The writer clears a changed chunk's vector, so a mismatch is only reachable
     through external writes. When both fingerprints exist and disagree, the

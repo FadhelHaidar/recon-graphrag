@@ -1,6 +1,6 @@
-"""C01 public surface snapshots, not implementations or generated prose.
+"""Public surface snapshots, not implementations or generated prose.
 
-The checked-in fixture is the pre-R1 compatibility baseline. Review intentional
+The checked-in fixture is the compatibility baseline. Review intentional
 API changes explicitly; tests never regenerate it. Version values are excluded
 because releases change them, but their exported names remain pinned.
 """

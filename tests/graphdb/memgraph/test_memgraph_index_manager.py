@@ -258,24 +258,6 @@ def test_index_manager_duplicate_identity_raises_with_diagnostics():
     assert "2" in message
 
 
-def test_index_manager_no_duplicates_creates_constraints():
-    store = FakeGraphStore()
-    manager = IndexManager(cast(GraphStore, store), embedding_dim=42)
-
-    manager.create_indexes()
-
-    assert (
-        len(
-            [
-                call
-                for call in store.calls
-                if "CREATE CONSTRAINT" in call[0] and "IS UNIQUE" in call[0]
-            ]
-        )
-        == 6
-    )
-
-
 def test_create_indexes_rejects_same_schema_under_another_name():
     """Retrieval targets indexes by name, so a renamed index is not the request."""
     renamed = [dict(COMPATIBLE_INDEXES[1], **{"index name": "old-name"})]

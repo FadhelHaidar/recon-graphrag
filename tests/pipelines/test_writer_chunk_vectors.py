@@ -1,4 +1,4 @@
-"""B07: a changed chunk text must not keep the previous vector."""
+"""A changed chunk text must not keep the previous vector."""
 
 from __future__ import annotations
 

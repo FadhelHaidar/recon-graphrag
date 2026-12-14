@@ -72,7 +72,7 @@ and E2E tests can incur costs. External-service failures can make results unstab
 | `tests/graphdb/test_entity_resolution_contract.py` | No | No | No | Shared `BaseEntityResolver` normalization contract. |
 | `tests/communities/` | No | Fake only | No | Shared, Neo4j, and Memgraph community behavior using fakes. |
 | `tests/retrieval/` | Fake only | Fake only | No | Retrieval, ranking, and answer-generation flow using fake LLM/embedder/store. |
-| `tests/test_provider_compat.py` | No | No | No | Backend-neutral provider compatibility helpers. |
+| `tests/llm/test_provider_compat.py` | No | No | No | Backend-neutral provider compatibility helpers. |
 | `tests/integration/test_azure_openai_env.py` | Yes | Yes | No | Real Azure OpenAI LLM and embedding endpoint checks. |
 | `tests/integration/test_openrouter_env.py` | Yes | Yes | No | Real OpenRouter LLM and embedding endpoint checks. |
 | `tests/integration/test_llm_extraction.py` | Yes | No | No | Real LLM entity extraction through `GraphBuilderPipeline` without a graph database. |

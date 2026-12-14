@@ -408,7 +408,7 @@ def _expected_uid(graph_name: str, node_id: str) -> str:
 
 
 def assert_uid_contract(store, graph_name: str) -> None:
-    """F8: uid is written, backfilled, and enforced as unique by DB constraints."""
+    """uid is written, backfilled, and enforced as unique by DB constraints."""
     doc = _make_simple_graph_document(graph_name, f"{graph_name}:doc-uid")
     CypherGraphWriter(store).write_graph_document(doc)
 

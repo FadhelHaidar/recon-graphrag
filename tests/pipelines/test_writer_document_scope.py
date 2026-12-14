@@ -1,4 +1,4 @@
-"""B01: the writer rejects child records that leave the document scope.
+"""The writer rejects child records that leave the document scope.
 
 State reads and reconciliation use the document graph, but each child row writes
 its own graph name. A foreign child therefore wrote outside the replaced graph
