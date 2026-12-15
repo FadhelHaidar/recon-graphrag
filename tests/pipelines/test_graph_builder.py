@@ -34,7 +34,7 @@ from recon_graphrag.pipelines._pipeline_helpers import (
 from recon_graphrag.pipelines.graphrag_pipeline import GraphBuilderPipeline
 from recon_graphrag.resolution import create_entity_resolver, register_entity_resolver
 from recon_graphrag.graphdb.writer import CypherGraphWriter
-from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
+from tests.graphdb.writer_scenarios import StatefulFakeGraphStore
 
 
 class FakeGraphStore:
@@ -62,39 +62,6 @@ class FakeGraphStore:
         self, graph_name, community_id, level, member_limit=25
     ):
         return []
-
-    async def resolve_entities_exact(self, graph_name="entity-graph", resolve_property="name", dry_run=False, **kwargs):
-        self.resolve_kwargs = {"strategy": "exact", "graph_name": graph_name, **kwargs}
-        return {"skipped": False, "merged_groups": 0, "strategy": "exact"}
-
-    async def resolve_entities_normalized(self, graph_name="entity-graph", resolve_property="name", dry_run=False, **kwargs):
-        self.resolve_kwargs = {"strategy": "normalized", "graph_name": graph_name, **kwargs}
-        return {"skipped": False, "merged_groups": 0, "strategy": "normalized"}
-
-    async def resolve_entities_fuzzy(self, graph_name="entity-graph", resolve_property="name", dry_run=False,
-                                     merge_threshold=95.0, review_threshold=85.0, max_candidates_per_entity=20, **kwargs):
-        self.resolve_kwargs = {"strategy": "fuzzy", "graph_name": graph_name, **kwargs}
-        return {"skipped": False, "merged_groups": 0, "strategy": "fuzzy"}
-
-    async def resolve_entities_hybrid(self, graph_name="entity-graph", resolve_property="name", dry_run=False,
-                                      merge_threshold=95.0, review_threshold=85.0, max_candidates_per_entity=20,
-                                      aliases=None, embedder=None, llm=None, llm_guidance=None,
-                                      allow_ai_auto_merge=False, context_properties=None, conflict_properties=None,
-                                      context_mode="safe_defaults", **kwargs):
-        self.resolve_kwargs = {
-            "strategy": "hybrid",
-            "graph_name": graph_name,
-            "embedder": embedder,
-            "llm": llm,
-            "aliases": aliases,
-            "llm_guidance": llm_guidance,
-            "allow_ai_auto_merge": allow_ai_auto_merge,
-            "context_properties": context_properties,
-            "conflict_properties": conflict_properties,
-            "context_mode": context_mode,
-            **kwargs,
-        }
-        return {"skipped": False, "merged_groups": 0, "strategy": "hybrid"}
 
     def get_unembedded_entities(self, graph_name, limit=500, model_fingerprint=None, *, exclude_ids=None):
         return []
@@ -149,11 +116,6 @@ class FakeGraphStore:
     def fetch_entity_context(self, matches, retrieval_query=None, query_params=None, mode="local", graph_name=None):
         return []
 
-    def detect_communities(self, graph_name, relationship_types=None, max_levels=3, gamma=1.0,
-                           theta=0.01, tolerance=1e-4, relationship_weight_property=None,
-                           random_seed=None, entity_label="__Entity__", community_label="Community"):
-        return []
-
     def get_communities(self, graph_name, level=None):
         return []
 
@@ -183,9 +145,6 @@ class FakeGraphStore:
 
     def get_unembedded_community_reports(self, graph_name, limit=500):
         return []
-
-    def upsert_community_report_vectors(self, node_ids, vectors, graph_name, levels):
-        pass
 
     def vector_search_community_reports(self, query_vector, graph_name, top_k=3, level=None):
         return []

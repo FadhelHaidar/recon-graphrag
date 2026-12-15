@@ -24,12 +24,10 @@ from tests.integration.community_publication_scenarios import (
     assert_replacement_concurrent_publication,
     controlled_layout_rows,
 )
-from tests.integration.factories import get_neo4j_store
-from tests.integration.support import require_integration_env
+from tests.integration.conftest import scoped_store_context
 
 RUN_FLAG = "RUN_DATABASE_INTEGRATION_TESTS"
 GRAPH_NAME = "neo4j-community-publication-integration"
-REQUIRED_ENV = ["NEO4J_URL", "NEO4J_USERNAME", "NEO4J_PASSWORD"]
 
 
 def preflight_neo4j_graph_data_science(store) -> None:
@@ -110,23 +108,16 @@ def publish_controlled_layout(store):
 
 @pytest.fixture
 def neo4j_store():
-    require_integration_env(
-        RUN_FLAG,
-        REQUIRED_ENV,
-        "Neo4j community publication tests",
-        fail_on_missing=True,
-    )
-    store = get_neo4j_store()
-    preflight_neo4j_graph_data_science(store)
-    cleanup_neo4j_publication_graph(store)
-    store.create_indexes()
-    try:
-        yield store
-    finally:
+    with scoped_store_context(
+        "neo4j", RUN_FLAG, GRAPH_NAME, "Neo4j community publication tests"
+    ) as store:
+        preflight_neo4j_graph_data_science(store)
+        cleanup_neo4j_publication_graph(store)
+        store.create_indexes()
         try:
-            cleanup_neo4j_publication_graph(store)
+            yield store
         finally:
-            store.driver.close()
+            cleanup_neo4j_publication_graph(store)
 
 
 @pytest.mark.integration

@@ -62,17 +62,22 @@ and E2E tests can incur costs. External-service failures can make results unstab
 | `tests/llm/` | No | No | No | LLM protocol and factory behavior using fake or monkeypatched clients. |
 | `tests/embeddings/` | No | No | No | Embedder protocol and factory behavior using fake or monkeypatched clients. |
 | `tests/test_packaging.py` | No | No | No | Package metadata, the base import boundary, and missing-extra guidance. |
-| `tests/graphdb/neo4j/test_neo4j_entity_resolution.py` | Fake only | Fake only | No | Neo4j entity-resolution strategies and APOC behavior. |
+| `tests/resolution/neo4j/test_neo4j_entity_resolution.py` | Fake only | Fake only | No | Neo4j entity-resolution strategies and APOC behavior. |
 | `tests/graphdb/neo4j/test_neo4j_index_manager.py` | No | No | No | Neo4j index manager behavior. |
 | `tests/graphdb/neo4j/test_neo4j_store.py` | No | No | No | Neo4j store query construction using fake driver/session objects. |
-| `tests/graphdb/memgraph/` | Fake only | Fake only | No | Memgraph store, index, and entity-resolution behavior using fakes. |
+| `tests/graphdb/memgraph/` | Fake only | Fake only | No | Memgraph store and index behavior using fakes. |
+| `tests/resolution/memgraph/test_memgraph_entity_resolution.py` | Fake only | Fake only | No | Memgraph entity-resolution behavior using fakes. |
 | `tests/pipelines/test_graph_builder.py` | Fake only | Fake only | No | Pipeline orchestration with fake LLM, fake embedder, fake graph store, and fake writer. |
-| `tests/pipelines/test_writer_characterization.py` | No | No | No | `CypherGraphWriter` MERGE/aggregation behavior. |
+| `tests/pipelines/test_description_summarizer.py` | Fake only | No | No | Description summarization retries, persistence, and task ownership using fakes. |
+| `tests/pipelines/test_description_coverage.py` | Fake only | No | No | Complete evidence coverage and bounded summary requests using fakes. |
+| `tests/graphdb/test_writer_characterization.py` | No | No | No | `CypherGraphWriter` MERGE/aggregation behavior. |
 | `tests/graphdb/test_store_base.py` | No | No | No | Shared `BaseGraphStore` helpers and read helpers. |
-| `tests/graphdb/test_entity_resolution_contract.py` | No | No | No | Shared `BaseEntityResolver` normalization contract. |
+| `tests/resolution/test_entity_resolution_contract.py` | No | No | No | Shared `BaseEntityResolver` normalization contract. |
 | `tests/communities/` | No | Fake only | No | Shared, Neo4j, and Memgraph community behavior using fakes. |
 | `tests/retrieval/` | Fake only | Fake only | No | Retrieval, ranking, and answer-generation flow using fake LLM/embedder/store. |
 | `tests/llm/test_provider_compat.py` | No | No | No | Backend-neutral provider compatibility helpers. |
+| `tests/llm/test_endpoint_profiles.py` | No | No | No | Offline test-owned endpoint profile behavior and validation. |
+| `tests/manual/test_benchmark_latency.py` | No | No | No | Offline helper tests for CLI validation, instrumentation, corpus, and compare mode. |
 | `tests/integration/test_azure_openai_env.py` | Yes | Yes | No | Real Azure OpenAI LLM and embedding endpoint checks. |
 | `tests/integration/test_openrouter_env.py` | Yes | Yes | No | Real OpenRouter LLM and embedding endpoint checks. |
 | `tests/integration/test_llm_extraction.py` | Yes | No | No | Real LLM entity extraction through `GraphBuilderPipeline` without a graph database. |
@@ -83,11 +88,21 @@ and E2E tests can incur costs. External-service failures can make results unstab
 | `tests/integration/neo4j/test_neo4j_community_publication_integration.py` | No | No | Yes | Concurrent Neo4j publication, exact layout consistency, rollback, and missing-constraint failure. |
 | `tests/integration/memgraph/test_memgraph_community_publication_integration.py` | No | No | Yes | The same publication scenarios against Memgraph. |
 | `tests/integration/test_community_report_freshness.py` | No | Fake only | Yes | Report vector refresh, model change, generation, and revision rejection using deterministic fake vectors. No provider calls. |
+| `tests/integration/test_bounded_context_queries.py` | No | No | Yes | Bounded default-query limits and chunk ranking on both backends. |
+| `tests/integration/test_community_member_graph.py` | No | No | Yes | Bounded community member expansion and graph isolation on both backends. |
+| `tests/integration/test_filtered_search_expansion.py` | No | No | Yes | Filtered vector and keyword search expansion using deterministic test vectors. |
+| `tests/integration/test_graphbuilder_data_quality.py` | Fake only | Fake only | Yes | Entity and relationship summary preservation and embedding backlog behavior. |
+| `tests/integration/test_retrieval_citations_live.py` | No | No | Yes | Batched citation resolution and read-only citation behavior on both backends. |
+| `tests/integration/test_structured_source_identity.py` | No | No | Yes | Structured import source identity and citation isolation on both backends. |
+| `tests/integration/test_writer_bug_regressions.py` | No | Fake only | Yes | Persistence bug-fix regressions on both backends without provider calls. |
+| `tests/integration/test_writer_entity_locks.py` | No | No | Yes | Entity-lock concurrency and retry behavior on both backends. |
+| `tests/integration/test_writer_invariants.py` | Fake only | Fake only | Yes | Writer identity, replacement, and rollback invariants on both backends. |
+| `tests/integration/test_writer_read_performance.py` | No | No | Yes | Writer state-read equivalence and provider-free timing profiles. |
 | `tests/integration/neo4j/test_neo4j_store_smoke.py` | No | No | Yes | Scoped graph-document write/read checks against Neo4j. |
 | `tests/integration/test_smoke_full.py` | Yes | Yes | Yes | Synthetic corpus E2E smoke test against Neo4j and Memgraph. |
-| `tests/integration/test_stage_inspection.py` | Yes | Yes | Yes | Stage-by-stage inspection run: extraction, entity resolution, embeddings, communities, and retrieval, with per-stage observations printed. |
 | `tests/integration/test_workflow_deterministic.py` | Fake only | Fake only | Yes | Deterministic pipeline workflow against real databases. No provider cost. |
 | `tests/integration/memgraph/test_memgraph_store_smoke.py` | No | No | Yes | Scoped graph-document write/read checks against Memgraph. |
+| `tests/integration/memgraph/test_memgraph_merge_atomicity_integration.py` | No | No | Yes | Memgraph entity-resolution merge atomicity and rollback behavior. |
 | `tests/communities/test_summarization.py` | No | Fake only | No | Community summarization and report generation using fake LLM. |
 | `tests/communities/test_context.py` | No | No | No | Community context formatting and packing. |
 | `tests/communities/test_pipeline.py` | No | Fake only | No | `CommunityPipeline` orchestration with fake store and LLM. |
@@ -369,6 +384,19 @@ Only enable optional flags for services you have configured. Provider checks may
 
 ---
 
+## Manual benchmarks
+
+Manual benchmarks are standalone scripts. Pytest does not collect them. They impose no latency thresholds.
+
+- Read [Manual benchmarks](../tests/manual/README.md) for the benchmark index.
+- Read [Latency harness](benchmarks/latency-harness.md) for live stage timing and call-count checks.
+- Read [DRIFT attribution harness](../tests/manual/DRIFT_BENCHMARK.md) for fake-only DRIFT span attribution.
+- Use `tests/integration/test_writer_read_performance.py` for provider-free writer read profiling.
+
+`tests/manual/benchmark_latency.py` runs only when you set `RUN_E2E_INTEGRATION_TESTS=1`. It calls real providers and writes to a disposable graph database. `tests/manual/benchmark_drift.py` makes no provider or database calls.
+
+---
+
 ## Provider integration tests
 
 ### Azure OpenAI
@@ -496,7 +524,6 @@ or with `pytest` directly if you installed into an activated virtual environment
 - `pytest` uses `pythonpath = ["."]` from `pyproject.toml`, so the local package imports from the repository checkout.
 - Integration tests use test-owned factories (`tests/integration/factories.py`) for graph stores, LLMs, and embedders. They do not depend on `examples/`.
 - Integration tests should stay behind explicit run flags.
-- `pyproject.toml` also defines a `characterization` marker for tests that document current behavior, including known defects. Use it for tests that pin behavior without asserting ideal correctness.
 - New external-service tests should use `@pytest.mark.integration` and skip unless explicitly enabled.
 - New graph database backends should get backend-specific integration tests under `tests/integration/<backend>/`.
 - Follow [Implement a custom GraphStore](09-workflows.md#implement-a-custom-graphstore) when adding a graph database backend.

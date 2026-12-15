@@ -36,7 +36,7 @@ Neither `pyproject.toml` nor `.github/workflows/ci.yml` defines a lint or type-c
 | Extraction and schema handling | `recon_graphrag/extraction/` | `tests/extraction/` |
 | Graph building and orchestration | `recon_graphrag/pipelines/` | `tests/pipelines/` |
 | Graph-store protocols, writer, and backends | `recon_graphrag/graphdb/` | `tests/graphdb/` |
-| Entity resolution services | `recon_graphrag/resolution/` | `tests/graphdb/` |
+| Entity resolution services | `recon_graphrag/resolution/` | `tests/resolution/` |
 | Community detection and reports | `recon_graphrag/communities/` | `tests/communities/` |
 | Local, global, and DRIFT retrieval | `recon_graphrag/retrieval/` | `tests/retrieval/` |
 | LLM, embeddings, and observability | `recon_graphrag/llm/`, `recon_graphrag/embeddings/`, `recon_graphrag/observability/` | `tests/llm/`, `tests/embeddings/`, `tests/observability/` |

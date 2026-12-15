@@ -4,8 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from tests.integration.factories import get_memgraph_store, get_neo4j_store
-from tests.integration.support import cleanup_graph, require_integration_env
+from tests.integration.conftest import scoped_store_context
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -47,23 +46,17 @@ def _seed(store, graph: str) -> None:
 
 @pytest.fixture(params=["neo4j", "memgraph"])
 def backend(request):
-    prefix = request.param.upper()
-    require_integration_env(
-        "RUN_DATABASE_INTEGRATION_TESTS",
-        [f"{prefix}_URL"],
-        "community member expansion",
-        fail_on_missing=True,
-    )
-    store = get_neo4j_store() if request.param == "neo4j" else get_memgraph_store()
-    graph = f"f9-members-{uuid4().hex}"
+    graph = f"community-members-{uuid4().hex}"
     other = graph + "-other"
-    try:
+    with scoped_store_context(
+        request.param,
+        "RUN_DATABASE_INTEGRATION_TESTS",
+        graph,
+        "community member expansion",
+        extra_cleanup=(other,),
+    ) as store:
         _seed(store, graph)
         yield store, graph
-    finally:
-        cleanup_graph(store, graph)
-        cleanup_graph(store, other)
-        store.driver.close()
 
 
 def _expand(store, graph, community_id="c0", level=0, member_limit=25):

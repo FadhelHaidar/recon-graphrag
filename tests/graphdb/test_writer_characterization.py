@@ -17,7 +17,7 @@ from recon_graphrag.models.graph import (
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.graphdb import _writer_helpers as writer_helpers
 from recon_graphrag.graphdb.writer import CypherGraphWriter
-from tests.pipelines.writer_scenarios import (
+from tests.graphdb.writer_scenarios import (
     FakeGraphStore,
     StatefulFakeGraphStore,
     make_entity_graph_document,

@@ -4,8 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from tests.integration.factories import get_memgraph_store, get_neo4j_store
-from tests.integration.support import cleanup_graph, require_integration_env
+from tests.integration.conftest import scoped_store_context
 from tests.integration.synthetic_e2e_support import SYNTHETIC_PAGES
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -13,14 +12,13 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 @pytest.fixture(params=["neo4j", "memgraph"])
 def context_graph(request, degree):
-    prefix = request.param.upper()
-    require_integration_env(
-        "RUN_DATABASE_INTEGRATION_TESTS", [f"{prefix}_URL"],
-        "bounded retrieval regressions", fail_on_missing=True,
-    )
-    store = get_neo4j_store() if request.param == "neo4j" else get_memgraph_store()
-    graph = f"f9-retrieval-{uuid4().hex}"
-    try:
+    graph = f"bounded-retrieval-{uuid4().hex}"
+    with scoped_store_context(
+        request.param,
+        "RUN_DATABASE_INTEGRATION_TESTS",
+        graph,
+        "bounded retrieval regressions",
+    ) as store:
         store.execute_query(
             """
             UNWIND ['a', 'b', 'isolated'] AS sid
@@ -45,9 +43,6 @@ def context_graph(request, degree):
             f"RETURN {id_expr} AS id, 1.0 AS score ORDER BY n.id", {"g": graph},
         )
         yield store, graph, matches
-    finally:
-        cleanup_graph(store, graph)
-        store.driver.close()
 
 
 @pytest.mark.parametrize("rel_limit", [0, 2])
@@ -87,14 +82,13 @@ def test_limits_are_per_seed_and_keep_both_directions(context_graph, degree, rel
 @pytest.fixture(params=["neo4j", "memgraph"])
 def ranked_context_graph(request):
     """One entity whose source chunks carry known vectors, on both backends."""
-    prefix = request.param.upper()
-    require_integration_env(
-        "RUN_DATABASE_INTEGRATION_TESTS", [f"{prefix}_URL"],
-        "ranked source selection", fail_on_missing=True,
-    )
-    store = get_neo4j_store() if request.param == "neo4j" else get_memgraph_store()
-    graph = f"f9-ranking-{uuid4().hex}"
-    try:
+    graph = f"bounded-ranking-{uuid4().hex}"
+    with scoped_store_context(
+        request.param,
+        "RUN_DATABASE_INTEGRATION_TESTS",
+        graph,
+        "ranked source selection",
+    ) as store:
         store.execute_query(
             "CREATE (:__Entity__:Person {graph_name:$g, id:'a', name:'a'})",
             {"g": graph},
@@ -133,9 +127,6 @@ def ranked_context_graph(request):
             {"g": graph},
         )
         yield store, graph, matches
-    finally:
-        cleanup_graph(store, graph)
-        store.driver.close()
 
 
 def _sources(store, graph, matches, query_params):

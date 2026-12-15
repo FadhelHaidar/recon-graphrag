@@ -18,87 +18,11 @@ from recon_graphrag.models.graph import (
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.models.artifacts import ClaimRecord, SourceReference
 from recon_graphrag.graphdb.writer import CypherGraphWriter
-from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
-
-
-def build_document(
-    *,
-    chunks: list[str],
-    entities: Sequence[tuple[str, str, str | None]] = (),
-    relationships: Sequence[tuple[str, str, str, str | None]] = (),
-    claims: Sequence[tuple[str, str, str]] = (),
-    document_id: str = "doc:1",
-    graph_name: str = "entity-graph",
-    evidence: list[tuple[str, str]] | None = None,
-    entity_type: str = "Person",
-) -> GraphDocument:
-    """Build a document. Entities: (id, name, description). Relationships:
-    (type, source, target, description). Claims: (id, entity_id, chunk_id)."""
-    evidence = (
-        [(chunks[0], entity_id) for entity_id, _, _ in entities]
-        if evidence is None
-        else evidence
-    )
-    return GraphDocument(
-        document=DocumentRecord(
-            id=document_id, text_hash="hash", graph_name=graph_name
-        ),
-        chunks=[
-            ChunkRecord(
-                id=chunk_id,
-                document_id=document_id,
-                text="text",
-                index=index,
-                graph_name=graph_name,
-            )
-            for index, chunk_id in enumerate(chunks)
-        ],
-        entities=[
-            EntityRecord(
-                id=entity_id,
-                type=entity_type,
-                properties={
-                    "name": name,
-                    **({"description": description} if description else {}),
-                },
-                graph_name=graph_name,
-            )
-            for entity_id, name, description in entities
-        ],
-        relationships=[
-            RelationshipRecord(
-                id=f"{source}:{rel_type}:{target}",
-                source_id=source,
-                target_id=target,
-                type=rel_type,
-                properties={
-                    "source_chunk_ids": [chunks[0]],
-                    **({"description": description} if description else {}),
-                },
-                graph_name=graph_name,
-            )
-            for rel_type, source, target, description in relationships
-        ],
-        evidence_links=[
-            EvidenceLink(chunk_id=chunk_id, entity_id=entity_id, graph_name=graph_name)
-            for chunk_id, entity_id in evidence
-        ],
-        claims=[
-            ClaimRecord(
-                id=claim_id,
-                entity_id=entity_id,
-                claim_type="status",
-                description="claim text",
-                source=SourceReference(document_id=document_id, chunk_id=chunk_id),
-                graph_name=graph_name,
-            )
-            for claim_id, entity_id, chunk_id in claims
-        ],
-    )
-
-
-def make_writer(store: StatefulFakeGraphStore) -> CypherGraphWriter:
-    return CypherGraphWriter(cast(GraphStore, store))
+from tests.graphdb.writer_scenarios import (
+    StatefulFakeGraphStore,
+    build_document,
+    make_writer,
+)
 
 
 def test_shorter_reingestion_removes_chunks_evidence_and_claims() -> None:

@@ -18,11 +18,8 @@ from recon_graphrag.models.graph import GraphDocument
 from recon_graphrag.graphdb._writer_helpers import build_relationship_rows
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.graphdb.writer import CypherGraphWriter
-from tests.pipelines.test_writer_replacement import (
-    _mutation_queries,
-    build_document,
-)
-from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
+from tests.graphdb.test_writer_replacement import _mutation_queries
+from tests.graphdb.writer_scenarios import StatefulFakeGraphStore, build_document
 
 RELATIONSHIP_QUERY_MARKERS = (
     "UNWIND $documents AS row",

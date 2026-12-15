@@ -10,7 +10,7 @@ from recon_graphrag.resolution.memgraph.resolver import (
     MemgraphEntityResolver as _MemgraphEntityResolver,
 )
 from recon_graphrag.resolution.neo4j.resolver import Neo4jEntityResolver as _Neo4jEntityResolver
-from tests.graphdb.test_resolution_provenance import group
+from tests.resolution.test_resolution_provenance import group
 
 
 def _membership_rows(entities):

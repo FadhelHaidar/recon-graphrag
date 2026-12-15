@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Any, cast
+from typing import Any
 
 import pytest  # pyright: ignore[reportMissingImports]
 
@@ -11,32 +11,19 @@ from recon_graphrag.resolution.candidates import _EntityRecord
 from recon_graphrag.resolution.memgraph.resolver import (
     MemgraphEntityResolver as _MemgraphEntityResolver,
 )
-from tests.integration.database_scenarios import cleanup_graph, entity_count
-from tests.integration.factories import get_memgraph_store
-from tests.integration.support import require_integration_env
+from tests.integration.conftest import scoped_store_context
+from tests.integration.database_scenarios import entity_count
 
 RUN_FLAG = "RUN_DATABASE_INTEGRATION_TESTS"
 GRAPH_NAME = "memgraph-merge-atomicity-integration"
-REQUIRED_ENV = ["MEMGRAPH_URL"]
 
 
 @pytest.fixture
 def memgraph_store():
-    require_integration_env(
-        RUN_FLAG,
-        REQUIRED_ENV,
-        "Memgraph merge atomicity tests",
-        fail_on_missing=True,
-    )
-    store = get_memgraph_store()
-    cleanup_graph(store, GRAPH_NAME)
-    try:
+    with scoped_store_context(
+        "memgraph", RUN_FLAG, GRAPH_NAME, "Memgraph merge atomicity tests"
+    ) as store:
         yield store
-    finally:
-        try:
-            cleanup_graph(store, GRAPH_NAME)
-        finally:
-            cast(Any, store.driver).close()
 
 
 class _FailAfterExecutor:

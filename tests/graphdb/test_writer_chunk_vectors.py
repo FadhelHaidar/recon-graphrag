@@ -12,7 +12,7 @@ from recon_graphrag.models.graph import (
 )
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.graphdb.writer import CypherGraphWriter
-from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
+from tests.graphdb.writer_scenarios import StatefulFakeGraphStore
 
 GRAPH = "entity-graph"
 

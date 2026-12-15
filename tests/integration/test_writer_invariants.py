@@ -31,7 +31,7 @@ from recon_graphrag import create_entity_resolver
 from recon_graphrag.graphdb.writer import CypherGraphWriter
 from tests.integration.factories import get_memgraph_store, get_neo4j_store
 from tests.integration.support import cleanup_graph, require_integration_env
-from tests.pipelines.test_writer_replacement import build_document
+from tests.graphdb.writer_scenarios import build_document
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

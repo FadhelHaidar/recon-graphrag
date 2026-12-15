@@ -18,8 +18,8 @@ from recon_graphrag.graphdb._provenance import encode_contributions
 from recon_graphrag.graphdb._writer_helpers import build_rebuild_entity_rows
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.graphdb.writer import CypherGraphWriter
-from tests.pipelines.test_writer_replacement import build_document
-from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
+from tests.graphdb.writer_scenarios import build_document
+from tests.graphdb.writer_scenarios import StatefulFakeGraphStore
 
 GRAPH = "entity-graph"
 

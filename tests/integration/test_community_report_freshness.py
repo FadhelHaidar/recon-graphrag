@@ -14,8 +14,8 @@ import pytest
 from recon_graphrag.communities.embedder import CommunityReportEmbedder
 from recon_graphrag.models.artifacts import CommunityReport
 from recon_graphrag.models.text import report_embedding_fingerprint
-from tests.integration.factories import get_memgraph_store, get_neo4j_store
-from tests.integration.support import cleanup_graph, require_integration_env
+from tests.integration.conftest import scoped_store_context
+from tests.integration.support import cleanup_graph
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -87,21 +87,15 @@ class FreshnessEmbedder:
 
 @pytest.fixture(params=["neo4j", "memgraph"])
 def report_store(request):
-    prefix = request.param.upper()
-    require_integration_env(
+    graph = f"report-freshness-{uuid4().hex}"
+    with scoped_store_context(
+        request.param,
         "RUN_DATABASE_INTEGRATION_TESTS",
-        [f"{prefix}_URL"],
+        graph,
         "community report freshness",
-        fail_on_missing=True,
-    )
-    store = get_neo4j_store() if request.param == "neo4j" else get_memgraph_store()
-    graph = f"stage3-report-freshness-{uuid4().hex}"
-    try:
+    ) as store:
         dimension = read_report_index_dimension(request.param, store)
         yield store, graph, dimension
-    finally:
-        cleanup_graph(store, graph)
-        store.driver.close()
 
 
 def seed_report(

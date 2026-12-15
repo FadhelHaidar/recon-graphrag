@@ -11,13 +11,12 @@ Requires ``RUN_WORKFLOW_INTEGRATION_TESTS=1`` and database env vars.
 from __future__ import annotations
 
 import json
-from unittest.mock import AsyncMock, MagicMock
+import os
+import re
 
 import pytest
 
-from tests.integration.factories import get_memgraph_store, get_neo4j_store
 from recon_graphrag import CommunityPipeline, GraphBuilderPipeline
-from recon_graphrag.graphdb.index_manager import IndexManager
 from recon_graphrag.extraction.schema import (
     GraphSchema,
     NodeType,
@@ -25,7 +24,11 @@ from recon_graphrag.extraction.schema import (
     RelationshipType,
 )
 from recon_graphrag.llm.base import LLMResponse, LLMUsage
-from tests.integration.support import cleanup_graph, single_count, require_integration_env
+from recon_graphrag.retrieval.search_drift import DriftSearchRetriever
+from recon_graphrag.retrieval.search_global import GlobalSearchRetriever
+from recon_graphrag.retrieval.search_local import LocalSearchRetriever
+from tests.integration.conftest import scoped_store_context
+from tests.integration.support import ensure_indexes, single_count
 
 # Schema
 WORKFLOW_SCHEMA = GraphSchema(
@@ -53,112 +56,264 @@ WORKFLOW_SCHEMA = GraphSchema(
     ],
 )
 
-# Deterministic fake LLM / embedder
+_WORKFLOW_ANSWER = (
+    "Alice Rivera works at Acme Security, and Acme Security operates the "
+    "Sentinel monitoring system."
+)
+
 _EXTRACTION_RESPONSE = json.dumps({
     "nodes": [
-        {"id": "alice", "label": "Person", "properties": {"name": "Alice Rivera"}},
-        {"id": "acme", "label": "Organization", "properties": {"name": "Acme Security"}},
-        {"id": "sentinel", "label": "System", "properties": {"name": "Sentinel"}},
+        {
+            "id": "person:alice",
+            "label": "Person",
+            "properties": {
+                "name": "Alice Rivera",
+                "description": "Alice Rivera works at Acme Security.",
+            },
+        },
+        {
+            "id": "org:acme",
+            "label": "Organization",
+            "properties": {
+                "name": "Acme Security",
+                "description": "Acme Security operates the Sentinel monitoring system.",
+            },
+        },
+        {
+            "id": "system:sentinel",
+            "label": "System",
+            "properties": {
+                "name": "Sentinel",
+                "description": "Sentinel is operated by Acme Security.",
+            },
+        },
     ],
     "relationships": [
-        {"source_id": "alice", "target_id": "acme", "type": "WORKS_AT"},
-        {"source_id": "acme", "target_id": "sentinel", "type": "OPERATES"},
+        {
+            "source_id": "person:alice",
+            "target_id": "org:acme",
+            "type": "WORKS_AT",
+            "properties": {
+                "description": "Alice Rivera works at Acme Security.",
+                "weight": 1.0,
+            },
+        },
+        {
+            "source_id": "org:acme",
+            "target_id": "system:sentinel",
+            "type": "OPERATES",
+            "properties": {
+                "description": "Acme Security operates the Sentinel monitoring system.",
+                "weight": 1.0,
+            },
+        },
     ],
 })
 
 
-def _make_fake_llm():
-    llm = MagicMock(model_name="deterministic-fake")
-    llm.ainvoke = AsyncMock(return_value=LLMResponse(
-        content=_EXTRACTION_RESPONSE,
-        usage=LLMUsage(request_tokens=100, response_tokens=150, total_tokens=250),
-    ))
-    llm.aclose = AsyncMock()
-    return llm
+def _section_after(prompt: str, heading: str) -> str:
+    if heading not in prompt:
+        return ""
+    tail = prompt.split(heading, 1)[1]
+    return tail.split("\n## ", 1)[0]
 
 
-# Memgraph/Neo4j vector indexes are global per label+property (not scoped by
-# graph_name), so this fake embedder must produce the same dimension as the
-# real .env embedder used by neighboring integration tests on the shared
-# :__Entity__ label. The dim is probed once from the configured embedder
-# instead of hardcoded, so swapping embedding models in .env can't desync it.
-_REAL_EMBED_DIM: int | None = None
+def _reference_ids(prompt: str) -> list[str]:
+    section = _section_after(prompt, "## Reference ID allowlist")
+    if not section:
+        section = _section_after(
+            prompt, "## Valid reference IDs (use ONLY these)"
+        )
+    return [
+        match.group(1).strip()
+        for match in re.finditer(r"^\s*-\s+(.+?)\s*$", section, re.MULTILINE)
+    ]
 
 
-def _probe_embed_dim() -> int:
-    import asyncio
-
-    from tests.integration.factories import get_embedder
-
-    real = get_embedder()
-    try:
-        vector = asyncio.run(real.async_embed_query("dimension probe"))
-        return len(vector)
-    finally:
-        close = getattr(real, "aclose", None)
-        if close is not None:
-            asyncio.run(close())
+def _global_map_report_ids(prompt: str) -> list[str]:
+    section = _section_after(prompt, "## Community Reports")
+    return [
+        match.group(1).strip()
+        for match in re.finditer(r"^Report (.+):$", section, re.MULTILINE)
+    ]
 
 
-def _fake_embed_dim() -> int:
-    # Probed in a worker thread: the caller may be inside a running loop.
-    global _REAL_EMBED_DIM
-    if _REAL_EMBED_DIM is None:
-        import concurrent.futures
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            _REAL_EMBED_DIM = executor.submit(_probe_embed_dim).result()
-    return _REAL_EMBED_DIM
-
-
-def _make_fake_embedder():
-    embedder = MagicMock()
-    embedder.async_embed_query = AsyncMock(return_value=[0.1] * _fake_embed_dim())
-    embedder.aclose = AsyncMock()
-    return embedder
+def _primer_report_ids(prompt: str) -> list[str]:
+    section = _section_after(prompt, "## Community Reports")
+    return [
+        match.group(1).strip()
+        for match in re.finditer(
+            r"^Report (.+?) \(level [^)]+\):$", section, re.MULTILINE
+        )
+    ]
 
 
-def _make_workflow_fixture(store_factory, run_flag, required_env, graph_name):
+def _community_report_content(prompt: str) -> str:
+    ids = _reference_ids(prompt)
+    target_id = ids[0] if ids else ""
+    target_type = "relationship" if target_id.count(":") >= 2 else "entity"
+    findings = []
+    if target_id:
+        findings.append({
+            "description": (
+                "Alice Rivera works at Acme Security and Acme Security "
+                "operates Sentinel."
+            ),
+            "references": [{
+                "target_id": target_id,
+                "target_type": target_type,
+            }],
+        })
+    return json.dumps({
+        "title": "Acme Security workflow community",
+        "summary": _WORKFLOW_ANSWER,
+        "rating": 7.5,
+        "rating_explanation": "The community links the person, organization, and system.",
+        "findings": findings or [{
+            "description": _WORKFLOW_ANSWER,
+            "references": [],
+        }],
+    })
+
+
+def _workflow_llm_content(prompt: str) -> str:
+    if "Did you miss any entities or relationships?" in prompt:
+        return "no"
+    if "Extract ONLY the missing entities" in prompt:
+        return json.dumps({"nodes": [], "relationships": []})
+    if "You are writing a hypothetical community report" in prompt:
+        return _WORKFLOW_ANSWER
+    if (
+        "You are generating a structured community report" in prompt
+        or "Your previous report had validation errors" in prompt
+    ):
+        return _community_report_content(prompt)
+    if "Rate the relevance of this community report" in prompt:
+        return json.dumps({"reason": "The report covers the workflow entities.", "rating": 5})
+    if "You are extracting scored evidence points from community reports." in prompt:
+        report_ids = _global_map_report_ids(prompt)
+        return json.dumps({
+            "points": [{
+                "description": _WORKFLOW_ANSWER,
+                "score": 90,
+                "report_ids": report_ids[:1],
+            }],
+        })
+    if "You are answering a question using community reports from a knowledge graph." in prompt:
+        report_ids = _primer_report_ids(prompt)
+        return json.dumps({
+            "answer": _WORKFLOW_ANSWER,
+            "score": 85,
+            "follow_ups": ["What system does Acme Security operate?"],
+            "report_ids": report_ids[:1],
+            "references": [],
+        })
+    if "You are answering a follow-up question using local graph context." in prompt:
+        return json.dumps({
+            "answer": _WORKFLOW_ANSWER,
+            "score": 75,
+            "follow_ups": [],
+            "references": [],
+        })
+    if "Based on the findings below, answer the query." in prompt:
+        return _WORKFLOW_ANSWER
+    if "You are synthesizing partial answers into a comprehensive final answer." in prompt:
+        return _WORKFLOW_ANSWER
+    if "You are synthesizing multiple partial answers into a comprehensive final answer." in prompt:
+        return _WORKFLOW_ANSWER
+    if "Answer the query using the local graph findings." in prompt:
+        return _WORKFLOW_ANSWER
+    if "Summarize the following observations about a single entity" in prompt:
+        return "Alice Rivera works at Acme Security."
+    if "Summarize the following observations about a single relationship" in prompt:
+        return "Acme Security operates the Sentinel monitoring system."
+    if "You are extracting a knowledge graph from text." in prompt:
+        return _EXTRACTION_RESPONSE
+    return _WORKFLOW_ANSWER
+
+
+class DeterministicWorkflowLLM:
+    """Return prompt-specific deterministic responses for the full workflow."""
+
+    model_name = "deterministic-workflow-fake"
+    supports_structured_output = True
+
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
+    def invoke(self, prompt: str, **kwargs):
+        self.prompts.append(prompt)
+        return self._response(prompt)
+
+    async def ainvoke(self, prompt: str, **kwargs):
+        self.prompts.append(prompt)
+        return self._response(prompt)
+
+    async def aclose(self) -> None:
+        return None
+
+    @staticmethod
+    def _response(prompt: str) -> LLMResponse:
+        return LLMResponse(
+            content=_workflow_llm_content(prompt),
+            usage=LLMUsage(request_tokens=50, response_tokens=50, total_tokens=100),
+            finish_reason="stop",
+        )
+
+
+class DeterministicWorkflowEmbedder:
+    """Return fixed-width deterministic vectors without provider calls."""
+
+    model = "deterministic-workflow-embedding"
+    _supports_batch_embed = False
+
+    def __init__(self, dimension: int) -> None:
+        self.dimension = dimension
+        self.calls = 0
+
+    def embed_query(self, text: str, **kwargs) -> list[float]:
+        self.calls += 1
+        return [0.1] * self.dimension
+
+    async def async_embed_query(self, text: str, **kwargs) -> list[float]:
+        self.calls += 1
+        return [0.1] * self.dimension
+
+    async def aclose(self) -> None:
+        return None
+
+
+def _embedding_dim() -> int:
+    return int(os.getenv("EMBEDDING_DIM", "1536"))
+
+
+def _make_workflow_fixture(backend, graph_name):
     @pytest.fixture
     def fixture():
-        require_integration_env(
-            run_flag, required_env, "Workflow integration test", fail_on_missing=True,
-        )
-        store = store_factory()
-        cleanup_graph(store, graph_name)
-        try:
+        with scoped_store_context(
+            backend,
+            "RUN_WORKFLOW_INTEGRATION_TESTS",
+            graph_name,
+            "Workflow integration test",
+        ) as store:
             yield store, graph_name
-        finally:
-            try:
-                cleanup_graph(store, graph_name)
-            finally:
-                store.driver.close()
 
     return fixture
 
 
-neo4j_workflow = _make_workflow_fixture(
-    get_neo4j_store,
-    "RUN_WORKFLOW_INTEGRATION_TESTS",
-    ["NEO4J_URL", "NEO4J_USERNAME", "NEO4J_PASSWORD"],
-    "workflow-deterministic-neo4j",
-)
+neo4j_workflow = _make_workflow_fixture("neo4j", "workflow-deterministic-neo4j")
 
-memgraph_workflow = _make_workflow_fixture(
-    get_memgraph_store,
-    "RUN_WORKFLOW_INTEGRATION_TESTS",
-    ["MEMGRAPH_URL"],
-    "workflow-deterministic-memgraph",
-)
+memgraph_workflow = _make_workflow_fixture("memgraph", "workflow-deterministic-memgraph")
 
 
 # Pipeline runner
 async def _run_deterministic_workflow(store, graph_name: str):
-    llm = _make_fake_llm()
-    embedder = _make_fake_embedder()
+    embedding_dim = _embedding_dim()
+    llm = DeterministicWorkflowLLM()
+    embedder = DeterministicWorkflowEmbedder(embedding_dim)
 
     try:
-        IndexManager(store, embedding_dim=_fake_embed_dim()).create_indexes()
+        ensure_indexes(store, embedding_dim)
 
         builder = GraphBuilderPipeline(
             graph_store=store,
@@ -173,6 +328,7 @@ async def _run_deterministic_workflow(store, graph_name: str):
             schema=WORKFLOW_SCHEMA,
             chunk_size=500,
             chunk_overlap=50,
+            max_gleanings=0,
         )
 
         validation = build_result.get("validation", {})
@@ -219,10 +375,45 @@ async def _run_deterministic_workflow(store, graph_name: str):
         rel_types = {row["rel_type"] for row in rel_types_result}
         assert rel_types == {"WORKS_AT", "OPERATES"}, f"Unexpected relationship types: {rel_types}"
 
+        community = CommunityPipeline(
+            graph_store=store,
+            llm=llm,
+            embedder=embedder,
+            relationship_types=["WORKS_AT", "OPERATES"],
+            graph_name=graph_name,
+        )
+        community_result = await community.build()
+        assert community_result.get("communities", 0) > 0
+        assert community_result.get("reports", 0) > 0
+        assert community_result.get("embedded_reports", 0) > 0
+
+        local_search = LocalSearchRetriever(store, llm, embedder, graph_name=graph_name)
+        global_search = GlobalSearchRetriever(store, llm, graph_name=graph_name)
+        drift_search = DriftSearchRetriever(store, llm, embedder, graph_name=graph_name)
+
+        local_result = await local_search.search("Who works at Acme Security?")
+        global_result = await global_search.search(
+            "What system does Acme Security operate?",
+            community_level="coarsest",
+        )
+        drift_result = await drift_search.search(
+            "Who works at Acme Security and what system does Acme Security operate?"
+        )
+
+        for search_result in (local_result, global_result, drift_result):
+            assert search_result.answer.strip(), (
+                f"Empty answer for {search_result.mode} search"
+            )
+
         print(f"\n  Deterministic workflow PASSED ({graph_name})")
         print(f"  Build: {validation}")
         print(f"  Entity types: {entity_types}")
         print(f"  Relationship types: {rel_types}")
+        print(f"  Communities: {community_result.get('communities')}")
+        print(f"  Reports: {community_result.get('reports')}")
+        print(f"  Embedded reports: {community_result.get('embedded_reports')}")
+        for search_result in (local_result, global_result, drift_result):
+            print(f"  {search_result.mode} answer: {search_result.answer}")
 
     finally:
         await llm.aclose()
