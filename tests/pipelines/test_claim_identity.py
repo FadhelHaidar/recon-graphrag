@@ -4,8 +4,8 @@ from dataclasses import replace
 
 import pytest
 
-from tests.pipelines.test_writer_replacement import build_document, make_writer
-from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
+from tests.graphdb.writer_scenarios import build_document, make_writer
+from tests.graphdb.writer_scenarios import StatefulFakeGraphStore
 
 
 def test_incompatible_duplicate_claim_ids_fail_before_database_queries():

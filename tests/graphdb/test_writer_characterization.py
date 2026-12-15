@@ -1,4 +1,4 @@
-"""Tests for backend writer MERGE behavior."""
+"""Tests for CypherGraphWriter MERGE behavior."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from recon_graphrag.models.graph import (
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.graphdb import _writer_helpers as writer_helpers
 from recon_graphrag.graphdb.writer import CypherGraphWriter
-from tests.pipelines.writer_scenarios import (
+from tests.graphdb.writer_scenarios import (
     FakeGraphStore,
     StatefulFakeGraphStore,
     make_entity_graph_document,
@@ -26,14 +26,9 @@ from tests.pipelines.writer_scenarios import (
 )
 
 
-@pytest.fixture
-def writer_cls():
-    return CypherGraphWriter
-
-
-def test_entity_merge_replaces_properties(writer_cls):
+def test_entity_merge_replaces_properties():
     store = StatefulFakeGraphStore()
-    writer = writer_cls(store)
+    writer = CypherGraphWriter(store)
 
     writer.write_graph_document(
         make_entity_graph_document("e1", "Alice", document_id="doc:a")
@@ -47,9 +42,9 @@ def test_entity_merge_replaces_properties(writer_cls):
     assert node["name"] == "Alicia"
 
 
-def test_entity_merge_unions_descriptions(writer_cls):
+def test_entity_merge_unions_descriptions():
     store = StatefulFakeGraphStore()
-    writer = writer_cls(store)
+    writer = CypherGraphWriter(store)
 
     writer.write_graph_document(
         make_entity_graph_document(
@@ -69,9 +64,9 @@ def test_entity_merge_unions_descriptions(writer_cls):
     assert node["description"] == "Alice leads Acme.\nAlice founded Beta."
 
 
-def test_relationship_merge_unions_source_chunks_and_weight(writer_cls):
+def test_relationship_merge_unions_source_chunks_and_weight():
     store = StatefulFakeGraphStore()
-    writer = writer_cls(store)
+    writer = CypherGraphWriter(store)
 
     writer.write_graph_document(
         make_relationship_graph_document(
@@ -313,9 +308,7 @@ def test_relationship_evidence_canonical_ids_and_weight_normalization():
     }
 
 
-def test_entity_type_partition_preserves_duplicate_and_cross_type_rows(
-    writer_cls,
-):
+def test_entity_type_partition_preserves_duplicate_and_cross_type_rows():
     """Per-type entity queries filter by ID, not by row type."""
     document = GraphDocument(
         document=DocumentRecord(id="doc:1", text_hash="hash"),
@@ -330,7 +323,7 @@ def test_entity_type_partition_preserves_duplicate_and_cross_type_rows(
         claims=[],
     )
     store = FakeGraphStore()
-    writer = writer_cls(store)
+    writer = CypherGraphWriter(store)
 
     writer.write_graph_document(document)
 
@@ -342,7 +335,7 @@ def test_entity_type_partition_preserves_duplicate_and_cross_type_rows(
     assert len(entity_queries) == 2
 
     person_query, person_rows = entity_queries[0]
-    # B04: identity is (graph_name, id) under __Entity__; the domain label is
+    # Identity is (graph_name, id) under __Entity__; the domain label is
     # added with SET so an existing node without that label is reused.
     assert "MERGE (e:__Entity__ {id: row.id, graph_name: row.graph_name})" in person_query
     assert "SET e:`Person`," in person_query
@@ -365,9 +358,9 @@ def test_entity_type_partition_preserves_duplicate_and_cross_type_rows(
     ]
 
 
-def test_relationship_state_read_skipped_when_both_inputs_empty(writer_cls):
+def test_relationship_state_read_skipped_when_both_inputs_empty():
     store = StatefulFakeGraphStore()
-    writer = writer_cls(store)
+    writer = CypherGraphWriter(store)
 
     writer.write_graph_document(
         GraphDocument(
@@ -383,19 +376,19 @@ def test_relationship_state_read_skipped_when_both_inputs_empty(writer_cls):
     assert not [query for query in store.queries if "type(r) AS type" in query]
 
 
-def test_relationship_state_read_runs_when_relationship_ids_exist(writer_cls):
+def test_relationship_state_read_runs_when_relationship_ids_exist():
     store = StatefulFakeGraphStore()
-    writer = writer_cls(store)
+    writer = CypherGraphWriter(store)
 
     writer.write_graph_document(make_graph_document())
 
     assert [query for query in store.queries if "type(r) AS type" in query]
 
 
-def _relationship_predicate_cases(writer_cls):
+def _relationship_predicate_cases():
     """Run writes for each input-presence cell; return (queries, params)."""
     store = StatefulFakeGraphStore()
-    writer = writer_cls(store)
+    writer = CypherGraphWriter(store)
     document_id = "doc:1"
 
     def document(chunks, relationships, entities=()):
@@ -429,11 +422,9 @@ def _relationship_predicate_cases(writer_cls):
     return store, writer, document, relationship, entities
 
 
-def test_relationship_state_read_predicate_matches_available_inputs(writer_cls):
+def test_relationship_state_read_predicate_matches_available_inputs():
     """The relationship read narrows its predicate to the available inputs."""
-    store, writer, document, relationship, entities = _relationship_predicate_cases(
-        writer_cls
-    )
+    store, writer, document, relationship, entities = _relationship_predicate_cases()
 
     # Both inputs present: previous chunks survive, incoming relationships exist.
     writer.write_graph_document(document(["doc:1:c0"], [], entities))
@@ -441,11 +432,12 @@ def test_relationship_state_read_predicate_matches_available_inputs(writer_cls):
 
     # Relationship ids only: no previous chunks were read.
     store_rel_only = StatefulFakeGraphStore()
-    writer_cls(store_rel_only).write_graph_document(document([], [relationship], entities))
+    rel_only_writer = CypherGraphWriter(store_rel_only)
+    rel_only_writer.write_graph_document(document([], [relationship], entities))
 
     # Chunk ids only: no incoming relationships.
     store_chunk_only = StatefulFakeGraphStore()
-    store_chunk_only_writer = writer_cls(store_chunk_only)
+    store_chunk_only_writer = CypherGraphWriter(store_chunk_only)
     store_chunk_only_writer.write_graph_document(document(["doc:1:c0"], []))
     store_chunk_only_writer.write_graph_document(document([], []))
 
@@ -518,9 +510,9 @@ def test_relationship_state_read_predicate_matches_available_inputs(writer_cls):
     ) in both_query
 
 
-def test_relationship_state_read_runs_when_previous_chunks_exist(writer_cls):
+def test_relationship_state_read_runs_when_previous_chunks_exist():
     store = StatefulFakeGraphStore()
-    writer = writer_cls(store)
+    writer = CypherGraphWriter(store)
     writer.write_graph_document(
         GraphDocument(
             document=DocumentRecord(id="doc:1", text_hash="hash"),

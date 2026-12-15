@@ -19,8 +19,7 @@ from recon_graphrag.retrieval.citations import (
     resolve_reference_citations,
     resolve_relationship_citations,
 )
-from tests.integration.factories import get_memgraph_store, get_neo4j_store
-from tests.integration.support import cleanup_graph, require_integration_env
+from tests.integration.conftest import scoped_store_context
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -40,20 +39,14 @@ REFS = [
 
 @pytest.fixture(params=["neo4j", "memgraph"])
 def live_store(request):
-    prefix = request.param.upper()
-    require_integration_env(
+    graph = f"retrieval-citations-{uuid4().hex}"
+    with scoped_store_context(
+        request.param,
         "RUN_DATABASE_INTEGRATION_TESTS",
-        [f"{prefix}_URL"],
+        graph,
         "retrieval citation regressions",
-        fail_on_missing=True,
-    )
-    store = get_neo4j_store() if request.param == "neo4j" else get_memgraph_store()
-    graph = f"f9-retrieval-citations-{uuid4().hex}"
-    try:
+    ) as store:
         yield store, graph, request.param
-    finally:
-        cleanup_graph(store, graph)
-        store.driver.close()
 
 
 @pytest.fixture

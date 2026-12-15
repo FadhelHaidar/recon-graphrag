@@ -11,7 +11,7 @@ import pytest
 from recon_graphrag.graphdb.memgraph.store import MemgraphGraphStore
 from recon_graphrag.graphdb.neo4j.store import Neo4jGraphStore
 from recon_graphrag.graphdb.writer import CypherGraphWriter
-from tests.pipelines.writer_scenarios import (
+from tests.graphdb.writer_scenarios import (
     StatefulFakeGraphStore,
     make_graph_document,
 )
@@ -230,7 +230,7 @@ class TransactionalStatefulStore(StatefulFakeGraphStore):
 
 
 def test_replacement_lock_set_covers_previous_entities():
-    from tests.pipelines.test_writer_replacement import build_document
+    from tests.graphdb.writer_scenarios import build_document
 
     store = TransactionalStatefulStore()
     writer = CypherGraphWriter(cast(Any, store))
@@ -278,7 +278,7 @@ def test_auto_commit_store_never_runs_a_lock_query():
 
 
 def test_missing_reference_is_not_created_by_the_lock_batch():
-    from tests.pipelines.test_writer_replacement import build_document
+    from tests.graphdb.writer_scenarios import build_document
 
     store = TransactionalStatefulStore()
     writer = CypherGraphWriter(cast(Any, store))
@@ -312,7 +312,7 @@ class OmitPriorLockStore(TransactionalStatefulStore):
 
 
 def test_unlocked_prior_entity_retries_then_surfaces_a_conflict():
-    from tests.pipelines.test_writer_replacement import build_document
+    from tests.graphdb.writer_scenarios import build_document
 
     store = OmitPriorLockStore()
     writer = CypherGraphWriter(cast(Any, store))
@@ -339,7 +339,7 @@ def test_unlocked_prior_entity_retries_then_surfaces_a_conflict():
 
 
 def test_transient_lock_does_not_invalidate_a_retained_summary():
-    from tests.pipelines.test_writer_replacement import build_document
+    from tests.graphdb.writer_scenarios import build_document
 
     store = TransactionalStatefulStore()
     writer = CypherGraphWriter(cast(Any, store))
@@ -359,7 +359,7 @@ def test_transient_lock_does_not_invalidate_a_retained_summary():
 
 
 def test_lock_property_does_not_pollute_the_written_entity():
-    from tests.pipelines.test_writer_replacement import build_document
+    from tests.graphdb.writer_scenarios import build_document
 
     store = TransactionalStatefulStore()
     writer = CypherGraphWriter(cast(Any, store))
@@ -470,7 +470,7 @@ class RetryOnceStatefulStore(StatefulFakeGraphStore):
 
 def test_replacement_rows_are_rebuilt_for_every_attempt(monkeypatch):
     import recon_graphrag.graphdb.writer as writer_mod
-    from tests.pipelines.test_writer_replacement import build_document
+    from tests.graphdb.writer_scenarios import build_document
 
     store = RetryOnceStatefulStore()
     writer = CypherGraphWriter(cast(Any, store))

@@ -2,8 +2,8 @@
 
 import pytest
 
-from tests.pipelines.test_writer_replacement import build_document, make_writer
-from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
+from tests.graphdb.writer_scenarios import build_document, make_writer
+from tests.graphdb.writer_scenarios import StatefulFakeGraphStore
 
 
 @pytest.mark.parametrize("updates", [

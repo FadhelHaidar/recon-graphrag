@@ -31,12 +31,13 @@ def test_drift_benchmark_attribution_and_shared_search_isolation():
         assert row["llm_calls"] == 8
         assert counts["llm.hyde"] == counts["llm.primer_repair"] == counts["llm.reduce"] == 1
         assert counts["llm.action"] == 4
-        assert counts["embed"] == 6
+        assert counts["embed"] == 5
         assert counts["context.mixed"] == 4
         assert counts["db.fetch_community_member_graph"] == 1
+        assert counts["db.vector_search_community_reports"] == 1
         assert counts["db.keyword_search"] == counts["db.vector_search"] == 4
-        assert row["store_calls"] == row["offloaded_calls"] == 41
-        assert row["repeated_db_calls"] == 27
+        assert row["store_calls"] == row["offloaded_calls"] == 29
+        assert row["repeated_db_calls"] == 16
         assert sum(group["count"] for group in row["db_argument_groups"]) == row["store_calls"]
         assert sum(n for name, n in counts.items() if name.startswith("llm.")) == row["llm_calls"]
         assert counts["executor.queue"] == counts["executor.execution"] == counts["executor.offload"]

@@ -24,6 +24,7 @@ class DriftAction:
     references: list[dict] = field(default_factory=list)
     report_ids: list[str] = field(default_factory=list)
     graph: dict = field(default_factory=dict)
+    parent_score: float = 0.0
 
 
 @dataclass
@@ -48,7 +49,7 @@ class DriftSearchConfig:
     actions_per_round: int = 3
     max_rounds: int = 3
     max_llm_calls: int = 20
-    action_concurrency: int = 3
+    action_concurrency: int = 16
     community_level: CommunityLevelSelector = "coarsest"
     reduce_budget_tokens: int = 12000
     use_hyde: bool = True

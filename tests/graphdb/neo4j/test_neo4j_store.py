@@ -845,3 +845,52 @@ def test_fetch_entity_context_custom_query_wins_over_ranking():
     query = driver.calls[-1][0]
     assert "RETURN node AS context_row" in query
     assert "source_score" not in query
+
+
+def test_raw_hits_below_width_skips_retry_for_vector_keyword_and_reports():
+    # Entity vector search: initial_width = 25, raw_hits = 1 -> no retry.
+    vec_driver = FakeDriver()
+    vec_driver.scripted_records = [[{"id": "4:a", "score": 0.9, "raw_hits": 1}], [{"id": "4:b", "score": 0.8}]]
+    vec_store = Neo4jGraphStore(cast(neo4j.Driver, vec_driver))
+    vec_rows = vec_store.vector_search(
+        index_name="entity-embeddings", query_vector=[0.1], k=5, filters={"graph_name": "graph-a"}
+    )
+    assert vec_rows == [{"id": "4:a", "score": 0.9}]
+    assert len(vec_driver.calls) == 1
+
+    # Entity keyword search: initial_width = 25, raw_hits = 0 (sentinel row with id=None) -> no retry.
+    kw_driver = FakeDriver()
+    kw_driver.scripted_records = [[{"id": None, "score": None, "raw_hits": 0}], [{"id": "4:b", "score": 0.8}]]
+    kw_store = Neo4jGraphStore(cast(neo4j.Driver, kw_driver))
+    kw_rows = kw_store.keyword_search(
+        index_name="entity-names", query_text="alice", k=5, filters={"graph_name": "graph-a"}
+    )
+    assert kw_rows == []
+    assert len(kw_driver.calls) == 1
+
+    # Community report search: initial_width = 15, raw_hits = 2 -> no retry.
+    comm_driver = FakeDriver()
+    comm_driver.scripted_records = [
+        [{"id": "r1", "level": 0, "report_text": "t", "rating": 5.0, "score": 0.8, "raw_hits": 2}],
+        [{"id": "r2", "level": 0, "report_text": "t2", "rating": 4.0, "score": 0.7}],
+    ]
+    comm_store = Neo4jGraphStore(cast(neo4j.Driver, comm_driver))
+    comm_rows = comm_store.vector_search_community_reports([0.1], "graph-a", top_k=3)
+    assert comm_rows == [{"id": "r1", "level": 0, "report_text": "t", "rating": 5.0, "score": 0.8}]
+    assert len(comm_driver.calls) == 1
+
+
+def test_saturated_raw_hits_with_starved_matches_still_retries():
+    driver = FakeDriver()
+    driver.scripted_records = [
+        [{"id": "4:a", "score": 0.9, "raw_hits": 25}],
+        [{"id": "4:a", "score": 0.9}, {"id": "4:b", "score": 0.8}],
+    ]
+    store = Neo4jGraphStore(cast(neo4j.Driver, driver))
+
+    rows = store.vector_search(
+        index_name="entity-embeddings", query_vector=[0.1], k=5, filters={"graph_name": "graph-a"}
+    )
+
+    assert len(driver.calls) == 2
+    assert rows == [{"id": "4:a", "score": 0.9}, {"id": "4:b", "score": 0.8}]

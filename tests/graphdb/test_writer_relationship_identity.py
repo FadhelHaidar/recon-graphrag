@@ -1,4 +1,4 @@
-"""B05: a missing or malformed relationship ID fails before any mutation.
+"""A missing or malformed relationship ID fails before any mutation.
 
 Reconciliation sorts relationship IDs to delete edges that lost their last
 contribution. Mixed ``None`` and string IDs raised ``TypeError`` after writes had
@@ -18,11 +18,8 @@ from recon_graphrag.models.graph import GraphDocument
 from recon_graphrag.graphdb._writer_helpers import build_relationship_rows
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.graphdb.writer import CypherGraphWriter
-from tests.pipelines.test_writer_replacement import (
-    _mutation_queries,
-    build_document,
-)
-from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
+from tests.graphdb.test_writer_replacement import _mutation_queries
+from tests.graphdb.writer_scenarios import StatefulFakeGraphStore, build_document
 
 RELATIONSHIP_QUERY_MARKERS = (
     "UNWIND $documents AS row",
@@ -264,7 +261,7 @@ def test_malformed_relationship_preflight_is_retry_local() -> None:
     assert store.attempts == 2
 
 
-# --- B02: one logical relationship per graph/source/type/target ---
+# --- One logical relationship per graph/source/type/target ---
 
 
 def _stored_row(

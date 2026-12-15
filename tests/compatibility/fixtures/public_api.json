@@ -1534,7 +1534,7 @@
     },
     "DriftAction": {
       "import_path": "recon_graphrag.retrieval.drift_types.DriftAction",
-      "signature": "(id: 'str', parent_id: 'str | None' = None, depth: 'int' = 0, query: 'str' = '', answer: 'str' = '', score: 'float' = 0.0, status: 'str' = 'pending', context: 'str' = '', citations: 'list' = <factory>, follow_ups: 'list[str]' = <factory>, references: 'list[dict]' = <factory>, report_ids: 'list[str]' = <factory>, graph: 'dict' = <factory>) -> None",
+      "signature": "(id: 'str', parent_id: 'str | None' = None, depth: 'int' = 0, query: 'str' = '', answer: 'str' = '', score: 'float' = 0.0, status: 'str' = 'pending', context: 'str' = '', citations: 'list' = <factory>, follow_ups: 'list[str]' = <factory>, references: 'list[dict]' = <factory>, report_ids: 'list[str]' = <factory>, graph: 'dict' = <factory>, parent_score: 'float' = 0.0) -> None",
       "methods": {},
       "fields": [
         {
@@ -1640,6 +1640,14 @@
           "factory": "builtins.dict",
           "init": true,
           "kw_only": false
+        },
+        {
+          "name": "parent_score",
+          "type": "float",
+          "default": "0.0",
+          "factory": null,
+          "init": true,
+          "kw_only": false
         }
       ],
       "frozen": false
@@ -1718,7 +1726,7 @@
     },
     "DriftSearchConfig": {
       "import_path": "recon_graphrag.retrieval.drift_types.DriftSearchConfig",
-      "signature": "(primer_top_k: 'int' = 3, actions_per_round: 'int' = 3, max_rounds: 'int' = 3, max_llm_calls: 'int' = 20, action_concurrency: 'int' = 3, community_level: 'CommunityLevelSelector' = 'coarsest', reduce_budget_tokens: 'int' = 12000, use_hyde: 'bool' = True, primer_folds: 'int' = 1, action_mixed_context_tokens: 'int' = 12000) -> None",
+      "signature": "(primer_top_k: 'int' = 3, actions_per_round: 'int' = 3, max_rounds: 'int' = 3, max_llm_calls: 'int' = 20, action_concurrency: 'int' = 16, community_level: 'CommunityLevelSelector' = 'coarsest', reduce_budget_tokens: 'int' = 12000, use_hyde: 'bool' = True, primer_folds: 'int' = 1, action_mixed_context_tokens: 'int' = 12000) -> None",
       "methods": {},
       "fields": [
         {
@@ -1756,7 +1764,7 @@
         {
           "name": "action_concurrency",
           "type": "int",
-          "default": "3",
+          "default": "16",
           "factory": null,
           "init": true,
           "kw_only": false
@@ -1813,9 +1821,9 @@
     },
     "GlobalSearchRetriever": {
       "import_path": "recon_graphrag.retrieval.search_global.GlobalSearchRetriever",
-      "signature": "(graph_store: 'GraphStore', llm: 'BaseLLM', map_prompt: 'str | None' = None, reduce_prompt: 'str | None' = None, graph_name: 'str' = 'entity-graph', token_counter: 'TokenCounter | None' = None, map_budget_tokens: 'int' = 12000, reduce_budget_tokens: 'int' = 12000, map_concurrency: 'int' = 5, max_map_calls: 'int | None' = None, max_reports: 'int | None' = None, max_map_tokens: 'int | None' = None, allow_general_knowledge: 'bool' = False, track_token_usage: 'bool' = True)",
+      "signature": "(graph_store: 'GraphStore', llm: 'BaseLLM', map_prompt: 'str | None' = None, reduce_prompt: 'str | None' = None, graph_name: 'str' = 'entity-graph', token_counter: 'TokenCounter | None' = None, map_budget_tokens: 'int' = 12000, reduce_budget_tokens: 'int' = 12000, map_concurrency: 'int' = 16, max_map_calls: 'int | None' = None, max_reports: 'int | None' = None, max_map_tokens: 'int | None' = None, allow_general_knowledge: 'bool' = False, track_token_usage: 'bool' = True, rating_llm: 'BaseLLM | None' = None, rating_threshold: 'int' = 1, max_level: 'int | None' = 2, keep_parent: 'bool' = False, use_community_summary: 'bool' = False)",
       "methods": {
-        "search": "(self, query: 'str', community_level: 'CommunityLevelSelector' = None, random_seed: 'int | None' = 42, synthesize_response: 'bool' = True, include_graph_evidence: 'bool' = False) -> 'SearchResult'"
+        "search": "(self, query: 'str', community_level: 'CommunityLevelSelector' = 'coarsest', random_seed: 'int | None' = 42, synthesize_response: 'bool' = True, include_graph_evidence: 'bool' = False, dynamic_community_selection: 'bool' = False) -> 'SearchResult'"
       }
     },
     "LocalSearchRetriever": {

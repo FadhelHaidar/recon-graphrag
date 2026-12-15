@@ -51,6 +51,7 @@ def _edge_branch(direction: str) -> str:
         neighbor: {_TYPE_LABEL_EXPR('neighbor')} + ': ' + coalesce(neighbor.name, neighbor.description, ''),
         description: coalesce(r.description, ''),
         weight: coalesce(r.weight, r.observation_count, r.strength, 1.0),
+        source_chunk_ids: coalesce(r.source_chunk_ids, []),
         dir: '{direction}'
     }}) AS connections"""
 
@@ -93,16 +94,7 @@ def _return_projection(*extra_columns: str) -> str:
 
 _LOCAL_CORE = _RETRIEVAL_EXPAND_CORE + _return_projection()
 
-_DRIFT_CORE = (
-    _RETRIEVAL_EXPAND_CORE
-    + """OPTIONAL MATCH (node)-[community_rel:IN_COMMUNITY]->(c:Community)
-WHERE c.graph_name = node.graph_name
-  AND (community_rel.graph_name IS NULL OR community_rel.graph_name = node.graph_name)
-WITH node, score, connections, selected_chunks,
-     collect(DISTINCT {id: c.id, level: c.level, graph_name: c.graph_name, report_text: c.report_text}) AS communities
-"""
-    + _return_projection("communities")
-)
+_DRIFT_CORE = _LOCAL_CORE
 
 COMMUNITY_CHILD_REPORT_QUERY = """
 MATCH (child:Community)-[parent_rel:PARENT_COMMUNITY]->(c:Community {

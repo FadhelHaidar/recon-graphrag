@@ -86,10 +86,26 @@ class Neo4jGraphStore(BaseGraphStore):
     ) -> list[dict]:
         filters, where_clause, graph_name = self._entity_search_scope(label, filters)
         overfetch_k = max(k * 5, k) if label or graph_name else k
-        query = (
-            f"CALL db.index.vector.queryNodes($index_name, $k, $query_vector) YIELD node, score\n"
-            f"{where_clause}\nRETURN elementId(node) AS id, score\nORDER BY score DESC\nLIMIT $top_k"
-        )
+        if graph_name is not None:
+            predicate = " AND ".join(
+                ([f"node:{escape_cypher_identifier(label)}"] if label else []) + ["node.graph_name = $graph_name"]
+            )
+            query = (
+                "CALL db.index.vector.queryNodes($index_name, $k, $query_vector) YIELD node, score\n"
+                f"WITH node, score, ({predicate}) AS matched\n"
+                "WITH count(*) AS raw_hits,\n"
+                "     [r IN collect(CASE WHEN matched THEN {node: node, score: score} ELSE null END) WHERE r IS NOT NULL] AS filtered\n"
+                "UNWIND CASE WHEN size(filtered) > 0 THEN filtered ELSE [null] END AS row\n"
+                "RETURN CASE WHEN row IS NULL THEN null ELSE elementId(row.node) END AS id,\n"
+                "       CASE WHEN row IS NULL THEN null ELSE row.score END AS score,\n"
+                "       raw_hits\n"
+                "ORDER BY score DESC\nLIMIT $top_k"
+            )
+        else:
+            query = (
+                "CALL db.index.vector.queryNodes($index_name, $k, $query_vector) YIELD node, score\n"
+                f"{where_clause}\nRETURN elementId(node) AS id, score\nORDER BY score DESC\nLIMIT $top_k"
+            )
         return self._execute_expanded_search(
             query, {"index_name": index_name, "k": overfetch_k, "top_k": k, "query_vector": query_vector, "graph_name": graph_name},
             target=k, initial_width=overfetch_k, cap=_ENTITY_SEARCH_EXPANSION_CAP, width_param="k",
@@ -103,10 +119,26 @@ class Neo4jGraphStore(BaseGraphStore):
     ) -> list[dict]:
         filters, where_clause, graph_name = self._entity_search_scope(label, filters)
         overfetch_k = max(k * 5, k) if label or graph_name else k
-        query = (
-            f"CALL db.index.fulltext.queryNodes($index_name, $query_text, {{limit: $k}}) YIELD node, score\n"
-            f"{where_clause}\nRETURN elementId(node) AS id, score\nORDER BY score DESC\nLIMIT $top_k"
-        )
+        if graph_name is not None:
+            predicate = " AND ".join(
+                ([f"node:{escape_cypher_identifier(label)}"] if label else []) + ["node.graph_name = $graph_name"]
+            )
+            query = (
+                "CALL db.index.fulltext.queryNodes($index_name, $query_text, {limit: $k}) YIELD node, score\n"
+                f"WITH node, score, ({predicate}) AS matched\n"
+                "WITH count(*) AS raw_hits,\n"
+                "     [r IN collect(CASE WHEN matched THEN {node: node, score: score} ELSE null END) WHERE r IS NOT NULL] AS filtered\n"
+                "UNWIND CASE WHEN size(filtered) > 0 THEN filtered ELSE [null] END AS row\n"
+                "RETURN CASE WHEN row IS NULL THEN null ELSE elementId(row.node) END AS id,\n"
+                "       CASE WHEN row IS NULL THEN null ELSE row.score END AS score,\n"
+                "       raw_hits\n"
+                "ORDER BY score DESC\nLIMIT $top_k"
+            )
+        else:
+            query = (
+                "CALL db.index.fulltext.queryNodes($index_name, $query_text, {limit: $k}) YIELD node, score\n"
+                f"{where_clause}\nRETURN elementId(node) AS id, score\nORDER BY score DESC\nLIMIT $top_k"
+            )
         return self._execute_expanded_search(
             query, {"index_name": index_name, "query_text": query_text, "k": overfetch_k, "top_k": k, "graph_name": graph_name},
             target=k, initial_width=overfetch_k, cap=_ENTITY_SEARCH_EXPANSION_CAP, width_param="k",
@@ -120,9 +152,17 @@ class Neo4jGraphStore(BaseGraphStore):
         """Search community report vectors filtered by graph_name and optional level."""
         query = """
         CALL db.index.vector.queryNodes($index_name, $candidate_k, $query_vector) YIELD node AS c, score
-        WHERE c:Community AND c.graph_name = $graph_name AND ($level IS NULL OR c.level = $level)
-        RETURN c.id AS id, c.level AS level, c.report_text AS report_text,
-               coalesce(c.report_json, '') AS report_json, c.rating AS rating, score
+        WITH c, score, (c:Community AND c.graph_name = $graph_name AND ($level IS NULL OR c.level = $level)) AS matched
+        WITH count(*) AS raw_hits,
+             [r IN collect(CASE WHEN matched THEN {c: c, score: score} ELSE null END) WHERE r IS NOT NULL] AS filtered
+        UNWIND CASE WHEN size(filtered) > 0 THEN filtered ELSE [null] END AS row
+        RETURN CASE WHEN row IS NULL THEN null ELSE row.c.id END AS id,
+               CASE WHEN row IS NULL THEN null ELSE row.c.level END AS level,
+               CASE WHEN row IS NULL THEN null ELSE row.c.report_text END AS report_text,
+               CASE WHEN row IS NULL THEN '' ELSE coalesce(row.c.report_json, '') END AS report_json,
+               CASE WHEN row IS NULL THEN null ELSE row.c.rating END AS rating,
+               CASE WHEN row IS NULL THEN null ELSE row.score END AS score,
+               raw_hits
         ORDER BY score DESC
         LIMIT $top_k
         """

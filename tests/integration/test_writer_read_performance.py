@@ -35,7 +35,7 @@ from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.graphdb.writer import CypherGraphWriter
 from tests.integration.factories import get_memgraph_store, get_neo4j_store
 from tests.integration.support import cleanup_graph, require_integration_env
-from tests.pipelines.test_writer_replacement import build_document
+from tests.graphdb.writer_scenarios import build_document
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -88,7 +88,7 @@ def _seed_graph(store, graph: str, *, include_null_id: bool = True) -> None:
     """Seed chunks, entities, owned, parallel, unrelated, and foreign rows.
 
     ``include_null_id`` seeds the owned relationship without an id property. The
-    reader must return it, but a replacement write rejects it (B05). Write
+    reader must return it, but a replacement write rejects it. Write
     differentials therefore seed without it.
     """
     params = {"graph_name": graph}
@@ -554,7 +554,7 @@ def test_relationship_state_read_differential_on_seeded_state(perf_graph):
     graph_baseline = f"{graph}-baseline"
     try:
         # The write phases need a state that relationship identity accepts:
-        # one stored edge per logical key, see B02.
+        # one stored edge per logical key.
         _seed_write_state(store, graph_prod)
         _seed_write_state(store, graph_baseline)
         production_receipt = writer.write_graph_document(

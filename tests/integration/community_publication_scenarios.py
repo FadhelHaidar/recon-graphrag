@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from recon_graphrag import create_community_detector
+from tests.integration.support import configured_embedding_dim
 
 PUBLICATION_RELATIONSHIP = "PUBLICATION_REL"
 
@@ -246,7 +247,7 @@ def assert_missing_constraint_fails_closed(
         assert communities[0]["count"] == 0
         assert anchors[0]["count"] == 0
     finally:
-        store.create_indexes()
+        store.create_indexes(embedding_dim=configured_embedding_dim())
 
 
 def assert_first_concurrent_publication(

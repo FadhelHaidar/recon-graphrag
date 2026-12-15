@@ -19,6 +19,11 @@ from dotenv import load_dotenv
 
 ENABLED_VALUES = {"1", "true", "yes"}
 
+BACKEND_ENV_REQUIREMENTS: dict[str, list[str]] = {
+    "neo4j": ["NEO4J_URL", "NEO4J_USERNAME", "NEO4J_PASSWORD"],
+    "memgraph": ["MEMGRAPH_URL"],
+}
+
 # A tuple names interchangeable settings for one required value. Keep legacy
 # model requirements even though the factories also provide model defaults.
 EnvRequirement = str | tuple[str, ...]
@@ -115,6 +120,61 @@ def require_selected_provider_env(
         pytest.skip(message)
 
     return llm_provider, embedder_provider
+
+
+def validate_live_env(run_flag: str, backends: Sequence[str]) -> tuple[str, str, list[str]]:
+    """Validate live-test settings without pytest skips or secret values.
+
+    Return the selected LLM provider, embedder provider, and missing variable
+    names. Raise ``ValueError`` for unknown providers or backends.
+    """
+    load_dotenv()
+    missing: list[str] = []
+    if os.getenv(run_flag, "").lower() not in ENABLED_VALUES:
+        missing.append(run_flag)
+
+    llm_provider = os.getenv("LLM_PROVIDER", "azure_openai").lower()
+    embedder_provider = os.getenv("EMBEDDER_PROVIDER", "azure_openai").lower()
+
+    required: list[EnvRequirement] = []
+    for role, provider in (("llm", llm_provider), ("embedder", embedder_provider)):
+        provider_requirements = PROVIDER_REQUIREMENTS.get(provider)
+        if provider_requirements is None or role not in provider_requirements:
+            raise ValueError(f"Unsupported {role} provider: {provider}")
+        required.extend(provider_requirements[role])
+
+    for backend in backends:
+        names = list(BACKEND_ENV_REQUIREMENTS) if backend == "all" else [backend]
+        for name in names:
+            if name not in BACKEND_ENV_REQUIREMENTS:
+                raise ValueError(f"Unknown backend: {name}")
+            required.extend(BACKEND_ENV_REQUIREMENTS[name])
+
+    missing.extend(_missing_env(required))
+    return llm_provider, embedder_provider, list(dict.fromkeys(missing))
+
+
+def configured_embedding_dim(default: int = 1536) -> int:
+    """Return the configured ``EMBEDDING_DIM`` or *default*."""
+    raw = os.getenv("EMBEDDING_DIM")
+    return int(raw) if raw else default
+
+
+def ensure_indexes(store, embedding_dim: int) -> bool:
+    """Create or verify indexes and return False for a reused Memgraph index."""
+    from recon_graphrag import IndexManager
+
+    try:
+        IndexManager(store, embedding_dim=embedding_dim).create_indexes()
+    except ValueError as error:
+        message = str(error)
+        if (
+            "Cannot verify dimensions" not in message
+            and "omits its vector configuration" not in message
+        ):
+            raise
+        return False
+    return True
 
 
 def cleanup_graph(store, graph_name: str) -> None:

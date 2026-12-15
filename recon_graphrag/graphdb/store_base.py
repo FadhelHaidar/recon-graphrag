@@ -83,11 +83,30 @@ def _unique_search_row_count(rows: list[dict], key_fields: tuple[str, ...]) -> i
     return len({tuple(row.get(f) for f in key_fields) for row in rows})
 
 
+def _extract_raw_hits_and_clean(
+    rows: list[dict], key_fields: tuple[str, ...],
+) -> tuple[list[dict], int | None]:
+    raw_hits: int | None = None
+    cleaned: list[dict] = []
+    for row in rows:
+        if raw_hits is None and "raw_hits" in row and row["raw_hits"] is not None:
+            raw_hits = int(row["raw_hits"])
+        if all(row.get(f) is None for f in key_fields):
+            continue
+        if "raw_hits" in row:
+            cleaned.append({k: v for k, v in row.items() if k != "raw_hits"})
+        else:
+            cleaned.append(row)
+    return cleaned, raw_hits
+
+
 def _should_expand_search(
     rows: list[dict], *, target: int, initial_width: int, cap: int,
-    key_fields: tuple[str, ...], graph_scoped: bool,
+    key_fields: tuple[str, ...], graph_scoped: bool, raw_hits: int | None = None,
 ) -> bool:
-    return graph_scoped and 0 < initial_width < cap and _unique_search_row_count(rows, key_fields) < target
+    if not (graph_scoped and 0 < initial_width < cap and _unique_search_row_count(rows, key_fields) < target):
+        return False
+    return raw_hits is None or raw_hits >= initial_width
 
 
 def _dedupe_search_rows(rows: list[dict], key_fields: tuple[str, ...]) -> list[dict]:
@@ -281,18 +300,28 @@ class BaseGraphStore:
         """Run a bounded search and widen once to cap when graph filtering under-fills target."""
         if first_rows is None:
             first_rows = self.execute_query(query, params)
-        if not _should_expand_search(first_rows, target=target, initial_width=initial_width, cap=cap, key_fields=key_fields, graph_scoped=graph_scoped):
-            return first_rows
-        logger.debug("%s expanding %s target=%d initial_width=%d scoped_matches=%d", log_label, log_context, target, initial_width, _unique_search_row_count(first_rows, key_fields))
+        cleaned_first, raw_hits = _extract_raw_hits_and_clean(first_rows, key_fields)
+        if not _should_expand_search(
+            cleaned_first,
+            target=target,
+            initial_width=initial_width,
+            cap=cap,
+            key_fields=key_fields,
+            graph_scoped=graph_scoped,
+            raw_hits=raw_hits,
+        ):
+            return cleaned_first
+        logger.debug("%s expanding %s target=%d initial_width=%d scoped_matches=%d", log_label, log_context, target, initial_width, _unique_search_row_count(cleaned_first, key_fields))
         try:
-            wider = self.execute_query(query, {**params, width_param: cap, "top_k": cap})
+            wider_raw = self.execute_query(query, {**params, width_param: cap, "top_k": cap})
         except _search_retry_errors() as exc:
-            if first_rows:
-                logger.warning("%s retry failed %s; returning %d first-round rows", log_label, log_context, len(first_rows), exc_info=True)
-                return first_rows
+            if cleaned_first:
+                logger.warning("%s retry failed %s; returning %d first-round rows", log_label, log_context, len(cleaned_first), exc_info=True)
+                return cleaned_first
             if on_empty_retry_error is not None and (fallback := on_empty_retry_error(exc)) is not None:
                 return fallback
             raise
+        wider, _ = _extract_raw_hits_and_clean(wider_raw, key_fields)
         ranked = _dedupe_search_rows(wider, key_fields)
         logger.debug("%s expanded %s scoped_matches=%d", log_label, log_context, len(ranked))
         return ranked[:target]
@@ -392,6 +421,7 @@ class BaseGraphStore:
             SET c.`__recon_community_write_lock` = NULL
             FOREACH (_ IN CASE WHEN accepted THEN [1] ELSE [] END |
                 SET c.report_json = $report_json, c.report_text = $report_text, c.title = $title,
+                    c.summary = $summary,
                     c.rating = $rating, c.rating_explanation = $rating_explanation,
                     c.report_status = 'success', c.report_error = NULL,
                     c.schema_version = $schema_version, c.prompt_version = $prompt_version,
@@ -408,7 +438,7 @@ class BaseGraphStore:
             {
                 "graph_name": graph_name, "cid": report.community_id, "level": report.level,
                 "report_json": report_to_json(report), "report_text": report_text,
-                "report_text_fingerprint": text_fp, "title": report.title,
+                "report_text_fingerprint": text_fp, "title": report.title, "summary": report.summary,
                 "rating": report.rating, "rating_explanation": report.rating_explanation,
                 "schema_version": report.version.schema_version, "prompt_version": report.version.prompt_version,
                 "input_fingerprint": report.version.input_fingerprint,

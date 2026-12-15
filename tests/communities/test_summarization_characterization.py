@@ -65,15 +65,9 @@ def _isolated_row(entity_id: str, *, name: str = "Solo") -> dict[str, Any]:
 class RecordingStore:
     """Store double that records claim lookups and child-report reads."""
 
-    def __init__(self, rows: list[dict[str, Any]], children: list[dict[str, Any]] | None = None):
+    def __init__(self, rows: list[dict[str, Any]]):
         self.rows = rows
-        self.children = children or []
         self.claim_calls: list[list[str]] = []
-        self.child_reads = 0
-        self.existing_fingerprint: str | None = None
-
-    def get_communities(self, graph_name, level=None):
-        return [{"id": "community:1", "level": 0, "entity_count": len(self.rows)}]
 
     def get_community_ranked_context(self, graph_name, community_id, level=0):
         return self.rows
@@ -91,20 +85,7 @@ class RecordingStore:
             }
         ]
 
-    def get_community_reports_by_keys(self, graph_name, keys, top_k):
-        if self.existing_fingerprint is None:
-            return []
-        return [
-            {
-                "id": keys[0]["id"],
-                "level": keys[0]["level"],
-                "report_text": "Existing report",
-                "input_fingerprint": self.existing_fingerprint,
-            }
-        ]
-
     def get_child_community_reports(self, graph_name, community_id, level, child_level):
-        self.child_reads += 1
         return [
             {
                 "id": "child:2",
@@ -121,12 +102,6 @@ class RecordingStore:
                 "context_tokens_used": 120,
             },
         ]
-
-    def store_community_report(self, report, graph_name):
-        self.stored = (graph_name, report)
-
-    def mark_community_report_failed(self, *args):
-        pass
 
 
 class CapturingLLM:
@@ -201,23 +176,7 @@ def test_claim_entity_ids_keep_first_seen_order(rows, expected):
 @pytest.mark.asyncio
 async def test_report_outputs_keep_golden_bytes_and_metadata():
     store = RecordingStore(
-        [_edge_row("person:alice", "org:acme"), _isolated_row("solo:ü", name="Solo")],
-        children=[
-            {
-                "id": "child:1",
-                "level": 1,
-                "report_text": "First child report.",
-                "input_fingerprint": "fp-1",
-                "context_tokens_used": 120,
-            },
-            {
-                "id": "child:2",
-                "level": 1,
-                "report_text": "Second child report.",
-                "input_fingerprint": "fp-2",
-                "context_tokens_used": 300,
-            },
-        ],
+        [_edge_row("person:alice", "org:acme"), _isolated_row("solo:ü", name="Solo")]
     )
     llm = CapturingLLM()
     summarizer = _summarizer(store, llm, max_context_tokens=200)

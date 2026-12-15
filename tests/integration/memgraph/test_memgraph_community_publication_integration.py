@@ -25,12 +25,11 @@ from tests.integration.community_publication_scenarios import (
     assert_replacement_concurrent_publication,
     controlled_layout_rows,
 )
-from tests.integration.factories import get_memgraph_store
-from tests.integration.support import require_integration_env
+from tests.integration.conftest import scoped_store_context
+from tests.integration.support import configured_embedding_dim
 
 RUN_FLAG = "RUN_DATABASE_INTEGRATION_TESTS"
 GRAPH_NAME = "memgraph-community-publication-integration"
-REQUIRED_ENV = ["MEMGRAPH_URL"]
 
 
 def preflight_memgraph_mage(store) -> None:
@@ -114,23 +113,16 @@ def publish_controlled_layout(store):
 
 @pytest.fixture
 def memgraph_store():
-    require_integration_env(
-        RUN_FLAG,
-        REQUIRED_ENV,
-        "Memgraph community publication tests",
-        fail_on_missing=True,
-    )
-    store = get_memgraph_store()
-    preflight_memgraph_mage(store)
-    cleanup_memgraph_publication_graph(store)
-    store.create_indexes()
-    try:
-        yield store
-    finally:
+    with scoped_store_context(
+        "memgraph", RUN_FLAG, GRAPH_NAME, "Memgraph community publication tests"
+    ) as store:
+        preflight_memgraph_mage(store)
+        cleanup_memgraph_publication_graph(store)
+        store.create_indexes(embedding_dim=configured_embedding_dim())
         try:
-            cleanup_memgraph_publication_graph(store)
+            yield store
         finally:
-            store.driver.close()
+            cleanup_memgraph_publication_graph(store)
 
 
 @pytest.mark.integration

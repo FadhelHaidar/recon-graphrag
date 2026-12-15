@@ -81,6 +81,9 @@ class FakeGraphStore:
         self.calls.append(("execute_query", {"query": query.strip()[:60], "params": params}))
         if "RETURN max(c.level) AS level" in query:
             return [{"level": 2}]
+        if "report_embedding IS NOT NULL" in query:
+            lvl = params.get("level")
+            return [r for r in self._reports if lvl is None or r.get("level") == lvl]
         if "IN_COMMUNITY" in query:
             return []
         if "Chunk" in query:
@@ -113,7 +116,7 @@ class FakeLLM:
         self._responses = responses or []
         self._call_count = 0
 
-    async def ainvoke(self, prompt):
+    async def ainvoke(self, prompt, **kwargs):
         self.prompts.append(prompt)
         if self._call_count < len(self._responses):
             content = self._responses[self._call_count]
@@ -283,6 +286,38 @@ class TestDriftHyDE:
         config = DriftSearchConfig()
         assert config.use_hyde is True
 
+    @pytest.mark.asyncio
+    async def test_hyde_uses_single_vector_search_with_embedded_samples(self):
+        store = FakeGraphStore()
+        llm = FakeLLM(["Hypothetical community report."])
+        embedder = FakeEmbedder()
+        retriever = DriftSearchRetriever(store, llm, embedder, config=DriftSearchConfig(use_hyde=True))
+
+        await retriever.search("query", top_k=2)
+
+        report_calls = [c for c in store.calls if c[0] == "vector_search_community_reports"]
+        assert len(report_calls) == 1
+        assert embedder.queries == ["Hypothetical community report."]
+
+    @pytest.mark.asyncio
+    async def test_hyde_falls_back_to_raw_query_when_no_embedded_samples(self):
+        class NoSamplesStore(FakeGraphStore):
+            def execute_query(self, query, parameters=None):
+                if "report_embedding IS NOT NULL" in query:
+                    return []
+                return super().execute_query(query, parameters)
+
+        store = NoSamplesStore()
+        llm = FakeLLM()
+        embedder = FakeEmbedder()
+        retriever = DriftSearchRetriever(store, llm, embedder, config=DriftSearchConfig(use_hyde=True))
+
+        await retriever.search("query", top_k=2)
+
+        report_calls = [c for c in store.calls if c[0] == "vector_search_community_reports"]
+        assert len(report_calls) == 1
+        assert embedder.queries == ["query"]
+
 
 class TestDriftPrimerFolds:
     @pytest.mark.asyncio
@@ -357,7 +392,31 @@ class TestDriftPrimerFolds:
     def test_split_into_folds_uneven(self):
         reports = [{"id": str(i)} for i in range(5)]
         folds = DriftSearchRetriever._split_into_folds(reports, 3)
-        assert sum(len(f) for f in folds) == 5
+        assert [len(f) for f in folds] == [2, 2, 1]
+
+    @pytest.mark.asyncio
+    async def test_primer_folds_combines_positive_answers(self):
+        reports = [
+            {"id": f"report:{i}:0", "level": 0, "report_text": f"Report {i}."}
+            for i in range(4)
+        ]
+        store = FakeGraphStore(reports=reports)
+        responses = [
+            json.dumps({"answer": "Fold one point.", "score": 70, "follow_ups": [], "report_ids": ["report:0:0"]}),
+            json.dumps({"answer": "Fold two point.", "score": 90, "follow_ups": [], "report_ids": ["report:2:0"]}),
+            "Reduced synthesis.",
+        ]
+        retriever = DriftSearchRetriever(
+            store,
+            FakeLLM(responses=responses),
+            FakeEmbedder(),
+            config=DriftSearchConfig(primer_top_k=4, primer_folds=2, use_hyde=False),
+        )
+
+        result = await retriever.search("query", top_k=2)
+
+        assert "Fold one point." in result.context
+        assert "Fold two point." in result.context
 
     def test_split_into_folds_single(self):
         reports = [{"id": "1"}]

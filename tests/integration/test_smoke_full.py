@@ -10,15 +10,17 @@ from __future__ import annotations
 
 import pytest
 
-from tests.integration.factories import get_embedder, get_llm, get_memgraph_store, get_neo4j_store
-from recon_graphrag import CommunityPipeline, GraphBuilderPipeline, IndexManager
+from tests.integration.conftest import scoped_store_context
+from tests.integration.factories import get_embedder, get_llm
+from recon_graphrag import CommunityPipeline, GraphBuilderPipeline
 from recon_graphrag.retrieval.search_drift import DriftSearchRetriever
 from recon_graphrag.retrieval.search_global import GlobalSearchRetriever
 from recon_graphrag.retrieval.search_local import LocalSearchRetriever
+from tests.integration._latency_metrics import format_stage_table, instrument_run
 from tests.integration.support import (
-    cleanup_graph,
-    require_integration_env,
+    ensure_indexes,
     require_selected_provider_env,
+    single_count,
 )
 from tests.integration.synthetic_e2e_support import (
     SYNTHETIC_COMMUNITY_RELATIONSHIP_TYPES,
@@ -34,36 +36,23 @@ from tests.integration.synthetic_e2e_support import (
 )
 
 
-def _make_store_fixture(store_factory, run_flag, required_env, graph_name):
+def _make_store_fixture(backend, graph_name):
     @pytest.fixture
     def fixture():
-        require_integration_env(run_flag, required_env, "Synthetic E2E test", fail_on_missing=True)
-        store = store_factory()
-        cleanup_graph(store, graph_name)
-        try:
+        with scoped_store_context(
+            backend,
+            "RUN_E2E_INTEGRATION_TESTS",
+            graph_name,
+            "Synthetic E2E test",
+        ) as store:
             yield store, graph_name
-        finally:
-            try:
-                cleanup_graph(store, graph_name)
-            finally:
-                store.driver.close()
 
     return fixture
 
 
-neo4j_e2e = _make_store_fixture(
-    get_neo4j_store,
-    "RUN_E2E_INTEGRATION_TESTS",
-    ["NEO4J_URL", "NEO4J_USERNAME", "NEO4J_PASSWORD"],
-    "synthetic-e2e-neo4j",
-)
+neo4j_e2e = _make_store_fixture("neo4j", "synthetic-e2e-neo4j")
 
-memgraph_e2e = _make_store_fixture(
-    get_memgraph_store,
-    "RUN_E2E_INTEGRATION_TESTS",
-    ["MEMGRAPH_URL"],
-    "synthetic-e2e-memgraph",
-)
+memgraph_e2e = _make_store_fixture("memgraph", "synthetic-e2e-memgraph")
 
 
 async def _run_synthetic_e2e(store, graph_name: str):
@@ -73,92 +62,136 @@ async def _run_synthetic_e2e(store, graph_name: str):
 
     try:
         dimension_probe = await embedder.async_embed_query("probe")
-        IndexManager(store, embedding_dim=len(dimension_probe)).create_indexes()
+        ensure_indexes(store, len(dimension_probe))
 
-        builder = GraphBuilderPipeline(
-            graph_store=store,
-            llm=llm,
-            embedder=embedder,
-            graph_name=graph_name,
-            entity_resolution_strategy="hybrid",
-            allow_ai_auto_merge=False,
-        )
-        build_result = (await builder.build_from_documents(
-            [{
-                "pages": SYNTHETIC_PAGES,
-                "metadata": {
-                    "source": f"{graph_name}-source",
-                    "collection": "e2e-synthetic",
-                    "external_id": f"{graph_name}-external",
+        with instrument_run(store, llm, embedder) as metrics:
+            with metrics.measure_stage("ingest") as ingest_stage:
+                builder = GraphBuilderPipeline(
+                    graph_store=store,
+                    llm=llm,
+                    embedder=embedder,
+                    graph_name=graph_name,
+                    entity_resolution_strategy="hybrid",
+                    allow_ai_auto_merge=False,
+                    embed_chunks=True,
+                )
+                build_result = (await builder.build_from_documents(
+                    [{
+                        "pages": SYNTHETIC_PAGES,
+                        "metadata": {
+                            "source": f"{graph_name}-source",
+                            "collection": "e2e-synthetic",
+                            "external_id": f"{graph_name}-external",
+                        },
+                    }],
+                    schema=SYNTHETIC_SCHEMA,
+                    extract_claims=True,
+                    window_size=2,
+                    window_overlap=1,
+                ))[0]
+
+            validation = build_result.get("validation", {})
+            assert_build_validation_positive(validation)
+
+            assert_graph_persisted(store, graph_name)
+
+            assert_property_aware_summaries(store, graph_name)
+
+            chunk_count = single_count(
+                store,
+                "MATCH (c:Chunk {graph_name: $graph_name}) RETURN count(c) AS count",
+                graph_name,
+            )
+            unembedded_chunks = single_count(
+                store,
+                "MATCH (c:Chunk {graph_name: $graph_name}) "
+                "WHERE c.embedding IS NULL RETURN count(c) AS count",
+                graph_name,
+            )
+            assert chunk_count > 0, "Expected stored chunks"
+            assert unembedded_chunks == 0, (
+                f"Expected all chunks to carry embeddings, {unembedded_chunks} did not"
+            )
+
+            writer_doc = build_result.get("graph_document")
+            if writer_doc:
+                for rel in writer_doc.relationships:
+                    assert rel.observation_count >= 1
+
+            write_stats = build_result.get("extraction", {}).get("write_stats", {})
+            claims_written = write_stats.get("claims", 0)
+            print(f"Claims written: {claims_written}")
+
+            with metrics.measure_stage("communities") as community_stage:
+                community = CommunityPipeline(
+                    graph_store=store,
+                    llm=llm,
+                    embedder=embedder,
+                    relationship_types=SYNTHETIC_COMMUNITY_RELATIONSHIP_TYPES,
+                    graph_name=graph_name,
+                    summarize_concurrency=5,
+                )
+                community_result = await community.build()
+            assert community_result.get("communities", 0) > 0
+            assert community_result.get("reports", 0) > 0
+            assert community_result.get("embedded_reports", 0) > 0
+
+            local_search = LocalSearchRetriever(
+                store, llm, embedder, graph_name=graph_name
+            )
+            local_search.answer_prompt = SYNTHETIC_LOCAL_ANSWER_PROMPT
+
+            global_search = GlobalSearchRetriever(store, llm, graph_name=graph_name)
+            global_search.map_prompt = SYNTHETIC_GLOBAL_MAP_PROMPT
+            global_search.reduce_prompt = SYNTHETIC_GLOBAL_REDUCE_PROMPT
+
+            drift_search = DriftSearchRetriever(store, llm, embedder, graph_name=graph_name)
+            drift_search.reduce_prompt = SYNTHETIC_DRIFT_ANSWER_PROMPT
+
+            with metrics.measure_stage("retrieval") as retrieval_stage:
+                results = [
+                    await local_search.search(
+                        "Who investigated the suspicious login incident?",
+                        synthesize_citation_metadata=True,
+                        synthesis_metadata_keys=["record_ids", "collections", "external_id"],
+                        include_graph_evidence=True,
+                    ),
+                    await global_search.search(
+                        "What systems and organizations are involved in incident response?",
+                        community_level="coarsest",
+                        include_graph_evidence=True,
+                    ),
+                    await drift_search.search(
+                        "How does the Identity Gateway connect to the Payments API?",
+                        community_level="finest",
+                        synthesize_citation_metadata=True,
+                        synthesis_metadata_keys=["record_ids", "collections", "external_id"],
+                        include_graph_evidence=True,
+                    ),
+                ]
+                dynamic_global_result = await global_search.search(
+                    "What systems and organizations are involved in incident response?",
+                    dynamic_community_selection=True,
+                    include_graph_evidence=True,
+                )
+
+            stage_rows = [
+                {
+                    "name": "ingest",
+                    "total_ms": ingest_stage.elapsed_ms,
+                    "counts": ingest_stage.counts,
                 },
-            }],
-            schema=SYNTHETIC_SCHEMA,
-            extract_claims=True,
-            window_size=2,
-            window_overlap=1,
-        ))[0]
-
-        validation = build_result.get("validation", {})
-        assert_build_validation_positive(validation)
-
-        assert_graph_persisted(store, graph_name)
-
-        assert_property_aware_summaries(store, graph_name)
-
-        writer_doc = build_result.get("graph_document")
-        if writer_doc:
-            for rel in writer_doc.relationships:
-                assert rel.observation_count >= 1
-
-        write_stats = build_result.get("extraction", {}).get("write_stats", {})
-        claims_written = write_stats.get("claims", 0)
-        print(f"Claims written: {claims_written}")
-
-        community = CommunityPipeline(
-            graph_store=store,
-            llm=llm,
-            embedder=embedder,
-            relationship_types=SYNTHETIC_COMMUNITY_RELATIONSHIP_TYPES,
-            graph_name=graph_name,
-            summarize_concurrency=5,
-        )
-        community_result = await community.build()
-        assert community_result.get("communities", 0) > 0
-        assert community_result.get("reports", 0) > 0
-        assert community_result.get("embedded_reports", 0) > 0
-
-        local_search = LocalSearchRetriever(
-            store, llm, embedder, graph_name=graph_name
-        )
-        local_search.answer_prompt = SYNTHETIC_LOCAL_ANSWER_PROMPT
-
-        global_search = GlobalSearchRetriever(store, llm, graph_name=graph_name)
-        global_search.map_prompt = SYNTHETIC_GLOBAL_MAP_PROMPT
-        global_search.reduce_prompt = SYNTHETIC_GLOBAL_REDUCE_PROMPT
-
-        drift_search = DriftSearchRetriever(store, llm, embedder, graph_name=graph_name)
-        drift_search.reduce_prompt = SYNTHETIC_DRIFT_ANSWER_PROMPT
-
-        results = [
-            await local_search.search(
-                "Who investigated the suspicious login incident?",
-                synthesize_citation_metadata=True,
-                synthesis_metadata_keys=["record_ids", "collections", "external_id"],
-                include_graph_evidence=True,
-            ),
-            await global_search.search(
-                "What systems and organizations are involved in incident response?",
-                community_level="coarsest",
-                include_graph_evidence=True,
-            ),
-            await drift_search.search(
-                "How does the Identity Gateway connect to the Payments API?",
-                community_level="finest",
-                synthesize_citation_metadata=True,
-                synthesis_metadata_keys=["record_ids", "collections", "external_id"],
-                include_graph_evidence=True,
-            ),
-        ]
+                {
+                    "name": "communities",
+                    "total_ms": community_stage.elapsed_ms,
+                    "counts": community_stage.counts,
+                },
+                {
+                    "name": "retrieval",
+                    "total_ms": retrieval_stage.elapsed_ms,
+                    "counts": retrieval_stage.counts,
+                },
+            ]
 
         for result in results:
             assert result.answer.strip(), f"Empty answer for {result.mode} search"
@@ -204,6 +237,25 @@ async def _run_synthetic_e2e(store, graph_name: str):
         assert global_result.metadata.get("map_batches", 0) > 0
         assert global_result.metadata.get("elapsed_ms", 0) > 0
 
+        assert dynamic_global_result.answer.strip(), "Empty dynamic global answer"
+        dynamic_meta = dynamic_global_result.metadata
+        assert dynamic_meta.get("selection_mode") == "dynamic", dynamic_meta
+        assert dynamic_meta.get("levels_visited"), dynamic_meta
+        assert dynamic_meta.get("reports_rated", 0) > 0, dynamic_meta
+        stored_report_rows = store.execute_query(
+            "MATCH (c:Community {graph_name: $graph_name}) "
+            "WHERE coalesce(c.report_text, '') <> '' "
+            "RETURN c.id AS id, c.level AS level",
+            {"graph_name": graph_name},
+        )
+        stored_reports = {
+            (str(row["id"]), int(row["level"])) for row in stored_report_rows
+        }
+        for key in dynamic_meta.get("selected_report_keys", []):
+            assert (str(key["community_id"]), int(key["level"])) in stored_reports, (
+                f"selected report {key} is not a stored report"
+            )
+
         import json
 
         def safe(text: str, limit: int = 0) -> str:
@@ -219,6 +271,20 @@ async def _run_synthetic_e2e(store, graph_name: str):
             "backend": graph_name,
             "build": validation,
             "communities": community_result,
+            "stage_latency": [
+                {
+                    "stage": row["name"],
+                    "total_ms": round(float(row["total_ms"]), 2),
+                    "counts": row["counts"],
+                }
+                for row in stage_rows
+            ],
+            "dynamic_global": {
+                "selection_mode": dynamic_meta.get("selection_mode"),
+                "levels_visited": dynamic_meta.get("levels_visited"),
+                "reports_rated": dynamic_meta.get("reports_rated"),
+                "selected_report_keys": dynamic_meta.get("selected_report_keys"),
+            },
             "searches": [],
         }
 
@@ -245,6 +311,11 @@ async def _run_synthetic_e2e(store, graph_name: str):
         print(f"\n{separator}")
         print(f"  E2E SEARCH REPORT: {graph_name}")
         print(separator)
+
+        print(f"\n{section}")
+        print("  STAGE LATENCY & CALL COUNTS")
+        print(section)
+        print(format_stage_table(stage_rows))
 
         print(f"\n{section}")
         print("  BUILD")

@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from tests.integration.factories import get_embedder, get_llm, get_memgraph_store
+from tests.integration.conftest import scoped_store_context
+from tests.integration.factories import get_embedder, get_llm
 from tests.integration.database_scenarios import (
     assert_hybrid_ai_review,
     assert_hybrid_alias_dry_run,
     assert_normalized_entity_resolution,
-    cleanup_graph,
 )
 from tests.integration.support import (
     require_integration_env,
@@ -20,26 +20,14 @@ from tests.integration.support import (
 RUN_FLAG = "RUN_DATABASE_INTEGRATION_TESTS"
 RUN_AI_FLAG = "RUN_ENTITY_RESOLUTION_AI_TESTS"
 GRAPH_NAME = "memgraph-entity-resolution-integration"
-REQUIRED_ENV = ["MEMGRAPH_URL"]
 
 
 @pytest.fixture
 def memgraph_store():
-    require_integration_env(
-        RUN_FLAG,
-        REQUIRED_ENV,
-        "Memgraph entity resolution tests",
-        fail_on_missing=True,
-    )
-    store = get_memgraph_store()
-    cleanup_graph(store, GRAPH_NAME)
-    try:
+    with scoped_store_context(
+        "memgraph", RUN_FLAG, GRAPH_NAME, "Memgraph entity resolution tests"
+    ) as store:
         yield store
-    finally:
-        try:
-            cleanup_graph(store, GRAPH_NAME)
-        finally:
-            store.driver.close()
 
 
 @pytest.mark.integration

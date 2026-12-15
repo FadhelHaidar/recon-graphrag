@@ -14,7 +14,7 @@ from recon_graphrag.graphdb._writer_helpers import (
     build_rebuild_relationship_rows,
     build_relationship_rows,
 )
-from tests.pipelines.test_writer_replacement import build_document
+from tests.graphdb.writer_scenarios import build_document
 
 
 def test_description_provenance_json_roundtrip_and_apoc_singleton():
@@ -118,8 +118,8 @@ def test_unknown_legacy_strength_is_rejected_even_if_identical():
 
 
 def test_legacy_removed_description_fails_before_any_mutation():
-    from tests.pipelines.test_writer_replacement import make_writer
-    from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
+    from tests.graphdb.writer_scenarios import make_writer
+    from tests.graphdb.writer_scenarios import StatefulFakeGraphStore
 
     store = StatefulFakeGraphStore()
     writer = make_writer(store)

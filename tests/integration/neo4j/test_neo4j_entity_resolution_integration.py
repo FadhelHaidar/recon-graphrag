@@ -9,14 +9,14 @@ from neo4j.exceptions import Neo4jError
 
 from recon_graphrag import create_entity_resolver
 from recon_graphrag.graphdb.store_base import TransactionExecutor
+from tests.integration.conftest import scoped_store_context
 from tests.integration.database_scenarios import (
     assert_hybrid_ai_review,
     assert_hybrid_alias_dry_run,
     assert_normalized_entity_resolution,
     assert_resolution_keeps_list_source_chunk_ids,
-    cleanup_graph,
 )
-from tests.integration.factories import get_embedder, get_llm, get_neo4j_store
+from tests.integration.factories import get_embedder, get_llm
 from tests.integration.support import (
     require_integration_env,
     require_selected_provider_env,
@@ -30,7 +30,6 @@ if TYPE_CHECKING:
 RUN_FLAG = "RUN_DATABASE_INTEGRATION_TESTS"
 RUN_AI_FLAG = "RUN_ENTITY_RESOLUTION_AI_TESTS"
 GRAPH_NAME = "neo4j-entity-resolution-integration"
-REQUIRED_ENV = ["NEO4J_URL", "NEO4J_USERNAME", "NEO4J_PASSWORD"]
 
 
 def preflight_neo4j_apoc(store) -> None:
@@ -42,22 +41,11 @@ def preflight_neo4j_apoc(store) -> None:
 
 @pytest.fixture
 def neo4j_store():
-    require_integration_env(
-        RUN_FLAG,
-        REQUIRED_ENV,
-        "Neo4j entity resolution tests",
-        fail_on_missing=True,
-    )
-    store = get_neo4j_store()
-    preflight_neo4j_apoc(store)
-    cleanup_graph(store, GRAPH_NAME)
-    try:
+    with scoped_store_context(
+        "neo4j", RUN_FLAG, GRAPH_NAME, "Neo4j entity resolution tests"
+    ) as store:
+        preflight_neo4j_apoc(store)
         yield store
-    finally:
-        try:
-            cleanup_graph(store, GRAPH_NAME)
-        finally:
-            store.driver.close()
 
 
 @pytest.mark.integration

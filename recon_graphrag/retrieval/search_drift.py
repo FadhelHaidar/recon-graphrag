@@ -5,11 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import random as _random
 import time
-import zlib
 from typing import Any
 
+from recon_graphrag.embeddings._batch import embed_texts_concurrently
 from recon_graphrag.embeddings.base import BaseEmbedder
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.llm.base import BaseLLM
@@ -22,6 +21,7 @@ from recon_graphrag.retrieval._common import (
 )
 from recon_graphrag.retrieval._drift_helpers import (
     ACTION_PROMPT,
+    DRIFT_ACTION_RESPONSE_FORMAT,
     FALLBACK_ANSWER_PROMPT,
     HYDE_PROMPT,
     PRIMER_PROMPT,
@@ -42,7 +42,11 @@ from recon_graphrag.retrieval._drift_primer import (
     run_fallback_search,
     run_primer_phase,
 )
-from recon_graphrag.retrieval.citations import _dedupe_citations, resolve_reference_citations
+from recon_graphrag.retrieval.citations import (
+    _dedupe_citations,
+    resolve_chunk_citations,
+    resolve_reference_citations,
+)
 from recon_graphrag.retrieval.community_levels import CommunityLevelSelector, resolve_community_level
 from recon_graphrag.retrieval.drift_types import DriftAction, DriftQueryState, DriftSearchConfig
 from recon_graphrag.retrieval.graph_evidence import GraphEvidenceBuilder, build_evidence
@@ -184,6 +188,7 @@ class DriftSearchRetriever:
                 self._add_citation_warnings(result, state)
                 return result
 
+            mixed_by_action: dict[str, MixedContextResult] = {}
             phase_start = time.monotonic()
             await self._traversal_phase(
                 query,
@@ -201,6 +206,7 @@ class DriftSearchRetriever:
                 synthesize_response,
                 include_graph_evidence,
                 embed_cache=embed_cache,
+                mixed_by_action=mixed_by_action,
             )
             state.phase_ms["traversal"] = int((time.monotonic() - phase_start) * 1000)
             logger.debug(
@@ -217,6 +223,8 @@ class DriftSearchRetriever:
                 call_lock=call_lock,
                 include_graph_evidence=include_graph_evidence,
                 selected_reports=primer_result.get("selected_reports"),
+                mixed_by_action=mixed_by_action,
+                synthesize_citation_metadata=synthesize_citation_metadata,
             )
             elapsed_ms = int((time.monotonic() - start) * 1000)
             state.phase_ms["reduce"] = int((time.monotonic() - phase_start) * 1000)
@@ -291,8 +299,44 @@ class DriftSearchRetriever:
     def _split_into_folds(reports: list[dict], n_folds: int) -> list[list[dict]]:
         if n_folds <= 1 or len(reports) <= 1:
             return [reports]
-        fold_size = max(1, len(reports) // n_folds)
-        return [reports[i : i + fold_size] for i in range(0, len(reports), fold_size)]
+        k = min(n_folds, len(reports))
+        base, rem = divmod(len(reports), k)
+        folds: list[list[dict]] = []
+        start = 0
+        for i in range(k):
+            size = base + (1 if i < rem else 0)
+            folds.append(reports[start : start + size])
+            start += size
+        return folds
+
+    async def _batch_embed_questions(
+        self,
+        questions: list[str],
+        embed_cache: dict[str, list[float]] | None,
+        concurrency: int,
+    ) -> dict[str, Exception]:
+        uncached: list[str] = []
+        seen: set[str] = set()
+        for q in questions:
+            if (embed_cache is None or q not in embed_cache) and q not in seen:
+                seen.add(q)
+                uncached.append(q)
+        if not uncached:
+            return {}
+        results = await embed_texts_concurrently(
+            self.embedder,
+            uncached,
+            concurrency=concurrency,
+            desc="DRIFT embeddings",
+            show_progress=False,
+        )
+        errors: dict[str, Exception] = {}
+        for question, value in zip(uncached, results, strict=True):
+            if isinstance(value, Exception):
+                errors[question] = value
+            elif embed_cache is not None:
+                embed_cache[question] = value
+        return errors
 
     async def _traversal_phase(
         self,
@@ -312,14 +356,15 @@ class DriftSearchRetriever:
         include_graph_evidence: bool = False,
         *,
         embed_cache: dict[str, list[float]] | None = None,
+        mixed_by_action: dict[str, MixedContextResult] | None = None,
     ) -> None:
+        del include_graph_evidence
         pending: list[DriftAction] = []
         action_counter = 0
         seen_questions = {normalize_question(query)}
         traversal_call_limit = max(config.max_llm_calls - (1 if synthesize_response else 0), 0)
-        selection_rng = _random.Random(zlib.crc32(query.encode("utf-8")))
 
-        def enqueue(follow_ups: list, parent_id: str, depth: int) -> None:
+        def enqueue(follow_ups: list, parent_id: str, depth: int, parent_score: float) -> None:
             nonlocal action_counter
             for fq in follow_ups:
                 if not isinstance(fq, str):
@@ -329,7 +374,15 @@ class DriftSearchRetriever:
                     continue
                 seen_questions.add(normalized)
                 action_counter += 1
-                pending.append(DriftAction(id=f"action:{action_counter}", parent_id=parent_id, depth=depth, query=fq))
+                pending.append(
+                    DriftAction(
+                        id=f"action:{action_counter}",
+                        parent_id=parent_id,
+                        depth=depth,
+                        query=fq,
+                        parent_score=parent_score,
+                    )
+                )
 
         if config.max_rounds == 0 or config.actions_per_round == 0:
             state.stopping_reason = "all_actions_completed"
@@ -337,30 +390,36 @@ class DriftSearchRetriever:
 
         if primer := (state.actions[0] if state.actions else None):
             if primer.follow_ups:
-                enqueue(primer.follow_ups, "primer", 1)
+                enqueue(primer.follow_ups, "primer", 1, primer.score)
+
+        semaphore = asyncio.Semaphore(max(1, config.action_concurrency))
 
         for _ in range(config.max_rounds):
             if not pending:
                 break
-            if state.total_llm_calls >= traversal_call_limit:
+            available_calls = traversal_call_limit - state.total_llm_calls
+            if available_calls <= 0:
                 state.stopping_reason = "max_llm_calls_reached"
                 break
 
-            selection_rng.shuffle(pending)
-            selected = pending[: config.actions_per_round]
-            del pending[: config.actions_per_round]
+            pending.sort(key=lambda a: (-a.parent_score, a.depth, a.id))
+            limit = min(config.actions_per_round, available_calls)
+            selected = pending[:limit]
+            del pending[:limit]
 
-            offset = 0
-            while offset < len(selected):
-                available_calls = traversal_call_limit - state.total_llm_calls
-                if available_calls <= 0:
-                    state.stopping_reason = "max_llm_calls_reached"
-                    break
-                chunk = selected[offset : offset + min(config.action_concurrency, available_calls)]
-                offset += len(chunk)
+            embed_errors = await self._batch_embed_questions(
+                [a.query for a in selected],
+                embed_cache,
+                config.action_concurrency,
+            )
 
-                tasks = [
-                    self._process_action(
+            async def _run_action(action: DriftAction) -> None:
+                if action.query in embed_errors:
+                    action.status = "failed"
+                    state.failures.append(f"retrieval failed for {action.id}: {embed_errors[action.query]}")
+                    return
+                async with semaphore:
+                    await self._process_action(
                         action,
                         query,
                         state,
@@ -375,22 +434,22 @@ class DriftSearchRetriever:
                         synthesis_metadata_keys,
                         call_lock,
                         traversal_call_limit,
-                        include_graph_evidence,
                         embed_cache=embed_cache,
+                        mixed_by_action=mixed_by_action,
                     )
-                    for action in chunk
-                ]
-                results = await asyncio.gather(*tasks, return_exceptions=True)
 
-                for action, result in zip(chunk, results, strict=True):
-                    if isinstance(result, Exception):
-                        action.status = "failed"
-                        state.failures.append(f"action {action.id} failed: {result}")
-                    state.actions.append(action)
-                    if action.status == "completed" and action.follow_ups:
-                        enqueue(action.follow_ups, action.id, action.depth + 1)
+            results = await asyncio.gather(*(_run_action(action) for action in selected), return_exceptions=True)
 
-            if state.stopping_reason:
+            for action, result in zip(selected, results, strict=True):
+                if isinstance(result, Exception):
+                    action.status = "failed"
+                    state.failures.append(f"action {action.id} failed: {result}")
+                state.actions.append(action)
+                if action.status == "completed" and action.follow_ups:
+                    enqueue(action.follow_ups, action.id, action.depth + 1, action.score)
+
+            if state.total_llm_calls >= traversal_call_limit and pending:
+                state.stopping_reason = "max_llm_calls_reached"
                 break
 
         if not state.stopping_reason:
@@ -417,9 +476,9 @@ class DriftSearchRetriever:
         synthesis_metadata_keys: list[str] | None,
         call_lock: asyncio.Lock,
         llm_call_limit: int,
-        include_graph_evidence: bool = False,
         *,
         embed_cache: dict[str, list[float]] | None = None,
+        mixed_by_action: dict[str, MixedContextResult] | None = None,
     ) -> None:
         try:
             action_vector = await self._embed_cached(action.query, embed_cache)
@@ -442,38 +501,41 @@ class DriftSearchRetriever:
             retriever_result,
             synthesize_citation_metadata=synthesize_citation_metadata,
             synthesis_metadata_keys=synthesis_metadata_keys,
+            resolve_citations=synthesize_citation_metadata,
         )
         state.failures.extend(mixed.citation_warnings)
         action.citations = mixed.citations
         action.context = mixed.context
-        if include_graph_evidence:
-            action.graph = await self._action_graph_evidence(action_id=action.id, mixed=mixed)
+        if mixed_by_action is not None:
+            mixed_by_action[action.id] = mixed
 
-        parent = next((a for a in state.actions if a.id == action.parent_id), None) if action.parent_id else None
         prompt = ACTION_PROMPT.format(
             query=original_query,
             action_query=action.query,
-            parent_answer=parent.answer if parent else "",
             local_context=mixed.context,
             conversation_history=format_history(conversation_history),
         )
         try:
-            response = await self._invoke_llm(prompt, state, llm_call_limit, call_lock, "action")
+            response = await self._invoke_llm(
+                prompt,
+                state,
+                llm_call_limit,
+                call_lock,
+                "action",
+                response_format=DRIFT_ACTION_RESPONSE_FORMAT,
+            )
             data = await self._parse_json_strict(
-                response.content, state, phase="action", max_llm_calls=llm_call_limit, call_lock=call_lock
+                response.content,
+                state,
+                phase="action",
+                max_llm_calls=llm_call_limit,
+                call_lock=call_lock,
+                response_format=DRIFT_ACTION_RESPONSE_FORMAT,
             )
             action.answer = data.get("answer", "")
             action.score = float(data.get("score", 0))
             action.follow_ups = data.get("follow_ups", [])
             action.references = data.get("references", [])
-            if action.references:
-                try:
-                    ref_citations = await asyncio.to_thread(
-                        resolve_reference_citations, self.graph_store, self.graph_name, action.references
-                    )
-                    action.citations = _dedupe_citations(action.citations + ref_citations)
-                except Exception:
-                    state.failures.append({"code": "citation_resolution_failed", "stage": "reference"})
             action.status = "completed"
         except Exception as error:
             action.status = "failed"
@@ -486,6 +548,7 @@ class DriftSearchRetriever:
         community_level: CommunityLevelSelector = "coarsest",
         synthesize_citation_metadata: bool = False,
         synthesis_metadata_keys: list[str] | None = None,
+        resolve_citations: bool = True,
     ) -> MixedContextResult:
         if self._mixed_context_builder is None:
             self._mixed_context_builder = MixedContextBuilder(
@@ -499,6 +562,7 @@ class DriftSearchRetriever:
             community_level=community_level,
             synthesize_citation_metadata=synthesize_citation_metadata,
             synthesis_metadata_keys=synthesis_metadata_keys,
+            resolve_citations=resolve_citations,
         )
 
     async def _action_graph_evidence(self, *, action_id: str, mixed: MixedContextResult) -> dict:
@@ -524,14 +588,42 @@ class DriftSearchRetriever:
         completed: list[DriftAction],
         packed_ids: set[str],
         selected_reports: list[dict] | None = None,
+        mixed_by_action: dict[str, MixedContextResult] | None = None,
     ) -> dict:
         builder = GraphEvidenceBuilder(graph_name=self.graph_name, mode="drift", graph_store=self.graph_store)
+        community_specs: list[dict] = []
         for action in completed:
-            if action.id in packed_ids and action.graph:
+            if action.id not in packed_ids:
+                continue
+            if action.graph:
                 builder.add_payload(action.graph)
+            elif mixed_by_action and (mixed := mixed_by_action.get(action.id)) is not None:
+                for entity in mixed.included_entities:
+                    builder.add_node(
+                        entity.id,
+                        name=entity.name,
+                        labels=entity.labels or (entity.label,),
+                        description=entity.description,
+                    )
+                for rel in mixed.included_relationships:
+                    builder.add_edge(
+                        rel.source_id,
+                        rel.target_id,
+                        rel.relationship_type,
+                        description=rel.description,
+                        weight=rel.weight,
+                        source_name=rel.source_name,
+                        target_name=rel.target_name,
+                    )
+                for c in mixed.included_community_reports:
+                    community_specs.append({"community_id": c.community_id, "level": c.level})
+        if community_specs:
+            await builder.expand_communities(community_specs, origin="context")
         primer_packed = "primer" in packed_ids
         reports = (
-            self._primer_report_selection(state) if selected_reports is None else (selected_reports if primer_packed else [])
+            (self._primer_report_selection(state) if selected_reports is None else selected_reports)
+            if primer_packed
+            else []
         )
         if primer_packed:
             await builder.expand_communities(reports, origin="primer")
@@ -551,9 +643,11 @@ class DriftSearchRetriever:
         call_lock: asyncio.Lock,
         include_graph_evidence: bool = False,
         selected_reports: list[dict] | None = None,
+        mixed_by_action: dict[str, MixedContextResult] | None = None,
+        synthesize_citation_metadata: bool = False,
     ) -> SearchResult:
         completed = sorted(
-            (a for a in state.actions if a.status == "completed" and a.answer),
+            (a for a in state.actions if a.status == "completed" and a.answer and a.score > 0),
             key=lambda a: (-a.score, a.id),
         )
         packed = pack_items(
@@ -567,19 +661,38 @@ class DriftSearchRetriever:
         action_context = "\n\n".join(item.text for item in packed.included)
         packed_ids = {item.id for item in packed.included}
 
-        raw_citations = [c for action in completed if action.id in packed_ids for c in action.citations]
-        report_refs = extract_report_refs_from_state(state, selected_reports) if "primer" in packed_ids else []
-        if report_refs:
+        raw_citations: list = []
+        pending_chunk_ids: list[str] = []
+        pending_references: list[dict] = []
+        for action in completed:
+            if action.id not in packed_ids:
+                continue
+            raw_citations.extend(action.citations)
+            if not synthesize_citation_metadata and mixed_by_action and (mixed := mixed_by_action.get(action.id)) is not None:
+                pending_chunk_ids.extend(mixed.pending_chunk_ids)
+                pending_references.extend(mixed.pending_references)
+        if "primer" in packed_ids:
+            pending_references.extend(extract_report_refs_from_state(state, selected_reports))
+
+        deduped_chunk_ids = list(dict.fromkeys(pending_chunk_ids))
+        if deduped_chunk_ids:
             try:
                 raw_citations.extend(
-                    await asyncio.to_thread(resolve_reference_citations, self.graph_store, self.graph_name, report_refs)
+                    await asyncio.to_thread(resolve_chunk_citations, self.graph_store, self.graph_name, deduped_chunk_ids)
+                )
+            except Exception:
+                state.failures.append({"code": "citation_resolution_failed", "stage": "chunk"})
+        if pending_references:
+            try:
+                raw_citations.extend(
+                    await asyncio.to_thread(resolve_reference_citations, self.graph_store, self.graph_name, pending_references)
                 )
             except Exception:
                 state.failures.append({"code": "citation_resolution_failed", "stage": "reference"})
         all_citations = _dedupe_citations(raw_citations)
 
         graph = (
-            await self._reduction_graph_evidence(state, completed, packed_ids, selected_reports)
+            await self._reduction_graph_evidence(state, completed, packed_ids, selected_reports, mixed_by_action)
             if include_graph_evidence
             else {}
         )
@@ -662,27 +775,48 @@ class DriftSearchRetriever:
         )
 
     async def _parse_json_strict(
-        self, content: str, state: DriftQueryState, *, phase: str, max_llm_calls: int, call_lock: asyncio.Lock
+        self,
+        content: str,
+        state: DriftQueryState,
+        *,
+        phase: str,
+        max_llm_calls: int,
+        call_lock: asyncio.Lock,
+        response_format: dict | None = None,
     ) -> dict:
         try:
             return validate_drift_json(decode_drift_json(content), phase, log=logger)
         except (ValueError, TypeError, json.JSONDecodeError) as error:
             repair_prompt = REPAIR_PROMPT.format(errors=str(error), raw_content=content[:2000])
-            response = await self._invoke_llm(repair_prompt, state, max_llm_calls, call_lock, f"{phase}_repair")
+            response = await self._invoke_llm(
+                repair_prompt, state, max_llm_calls, call_lock, f"{phase}_repair", response_format=response_format
+            )
             try:
                 return validate_drift_json(decode_drift_json(response.content), phase, log=logger)
             except (ValueError, TypeError, json.JSONDecodeError) as repaired_error:
                 raise ValueError(f"{phase} JSON remained invalid after one repair: {repaired_error}") from repaired_error
 
     async def _invoke_llm(
-        self, prompt: str, state: DriftQueryState, max_llm_calls: int, call_lock: asyncio.Lock, phase: str
+        self,
+        prompt: str,
+        state: DriftQueryState,
+        max_llm_calls: int,
+        call_lock: asyncio.Lock,
+        phase: str,
+        *,
+        response_format: dict | None = None,
     ):
         async with call_lock:
             if state.total_llm_calls >= max_llm_calls:
                 raise _LLMCallLimitReached("max_llm_calls reached")
             state.total_llm_calls += 1
+        request_kwargs = (
+            {"response_format": response_format}
+            if response_format is not None and getattr(self.llm, "supports_structured_output", None) is not False
+            else {}
+        )
         with token_stage(f"drift.{phase}"):
-            response = await self.llm.ainvoke(prompt)
+            response = await self.llm.ainvoke(prompt, **request_kwargs)
         state.phase_tokens[phase] = state.phase_tokens.get(phase, 0) + self.counter.count(prompt + response.content)
         return response
 

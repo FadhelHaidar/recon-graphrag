@@ -15,7 +15,7 @@ from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.resolution.neo4j.resolver import Neo4jEntityResolver as _Neo4jEntityResolver
 from recon_graphrag.llm.base import LLMResponse
 from recon_graphrag.pipelines.graphrag_pipeline import GraphBuilderPipeline
-from tests.graphdb.neo4j.test_neo4j_entity_resolution import FakeGraphStore as ResolutionStore
+from tests.resolution.neo4j.test_neo4j_entity_resolution import FakeGraphStore as ResolutionStore
 from tests.pipelines.test_build_from_rows import ROWS
 from tests.pipelines.test_graph_builder import FakeGraphStore
 

@@ -69,23 +69,6 @@ class FakeGraphStore:
     def persist_relationship_summaries(self, graph_name, summaries):
         pass
 
-    async def resolve_entities_exact(self, graph_name="entity-graph", resolve_property="name", dry_run=False, **kwargs):
-        return {"skipped": True, "reason": "disabled in test"}
-
-    async def resolve_entities_normalized(self, graph_name="entity-graph", resolve_property="name", dry_run=False, **kwargs):
-        return {"skipped": True, "reason": "disabled in test"}
-
-    async def resolve_entities_fuzzy(self, graph_name="entity-graph", resolve_property="name", dry_run=False,
-                                     merge_threshold=95.0, review_threshold=85.0, max_candidates_per_entity=20, **kwargs):
-        return {"skipped": True, "reason": "disabled in test"}
-
-    async def resolve_entities_hybrid(self, graph_name="entity-graph", resolve_property="name", dry_run=False,
-                                      merge_threshold=95.0, review_threshold=85.0, max_candidates_per_entity=20,
-                                      aliases=None, embedder=None, llm=None, llm_guidance=None,
-                                      allow_ai_auto_merge=False, context_properties=None, conflict_properties=None,
-                                      context_mode="safe_defaults", **kwargs):
-        return {"skipped": True, "reason": "disabled in test"}
-
     def get_unembedded_entities(self, graph_name, limit=500, model_fingerprint=None, *, exclude_ids=None):
         return []
 
@@ -114,11 +97,6 @@ class FakeGraphStore:
         return []
 
     def fetch_entity_context(self, matches, retrieval_query=None, query_params=None, mode="local", graph_name=None):
-        return []
-
-    def detect_communities(self, graph_name, relationship_types=None, max_levels=3, gamma=1.0,
-                           theta=0.01, tolerance=1e-4, relationship_weight_property=None,
-                           random_seed=None, entity_label="__Entity__", community_label="Community"):
         return []
 
     def get_communities(self, graph_name, level=None):
@@ -150,9 +128,6 @@ class FakeGraphStore:
 
     def get_unembedded_community_reports(self, graph_name, limit=500):
         return []
-
-    def upsert_community_report_vectors(self, node_ids, vectors, graph_name, levels):
-        pass
 
     def vector_search_community_reports(self, query_vector, graph_name, top_k=3, level=None):
         return []

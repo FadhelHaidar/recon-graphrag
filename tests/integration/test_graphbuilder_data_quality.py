@@ -10,29 +10,24 @@ from recon_graphrag.pipelines.summarizer import DescriptionSummarizer
 from recon_graphrag.extraction.types import ExtractedClaim
 from recon_graphrag.utils.tokens import ApproximateTokenCounter
 from tests.extraction.test_claim_identity import assemble_claims
-from tests.extraction.test_description_coverage import entity_document
+from tests.pipelines.test_description_coverage import entity_document
 from tests.extraction.test_relationship_descriptions import relationship_document
-from tests.integration.factories import get_memgraph_store, get_neo4j_store
-from tests.integration.support import cleanup_graph, require_integration_env
-from tests.pipelines.test_writer_replacement import build_document
+from tests.integration.conftest import scoped_store_context
+from tests.graphdb.writer_scenarios import build_document
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @pytest.fixture(params=["neo4j", "memgraph"])
 def quality_store(request):
-    backend = request.param
-    required = ["NEO4J_URL", "NEO4J_USERNAME", "NEO4J_PASSWORD"] if backend == "neo4j" else ["MEMGRAPH_URL"]
-    require_integration_env("RUN_DATABASE_INTEGRATION_TESTS", required, "data-quality database tests", fail_on_missing=True)
-    store = get_neo4j_store() if backend == "neo4j" else get_memgraph_store()
     graph_name = f"quality-{uuid4().hex}"
-    try:
+    with scoped_store_context(
+        request.param,
+        "RUN_DATABASE_INTEGRATION_TESTS",
+        graph_name,
+        "data-quality database tests",
+    ) as store:
         yield store, graph_name
-    finally:
-        try:
-            cleanup_graph(store, graph_name)
-        finally:
-            store.driver.close()
 
 
 def test_distinct_claim_assertions_survive_replacement(quality_store):

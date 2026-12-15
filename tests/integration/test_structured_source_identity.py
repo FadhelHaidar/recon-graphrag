@@ -20,8 +20,8 @@ from recon_graphrag.extraction.structured import (
     RowRelationship,
 )
 from recon_graphrag.pipelines.graphrag_pipeline import GraphBuilderPipeline
-from tests.integration.factories import get_memgraph_store, get_neo4j_store
-from tests.integration.support import cleanup_graph, require_integration_env
+from tests.integration.conftest import scoped_store_context
+from tests.integration.support import cleanup_graph
 from tests.pipelines.test_build_from_rows import (
     _file_doc_id,
     _hashed_doc_id,
@@ -52,20 +52,13 @@ def orders_mapping():
 
 @pytest.fixture(scope="module", params=["neo4j", "memgraph"])
 def store(request):
-    prefix = request.param.upper()
-    require_integration_env(
+    with scoped_store_context(
+        request.param,
         "RUN_DATABASE_INTEGRATION_TESTS",
-        [f"{prefix}_URL"],
+        "structured-source-identity-store",
         "structured source identity regressions",
-        fail_on_missing=True,
-    )
-    live_store = (
-        get_neo4j_store() if request.param == "neo4j" else get_memgraph_store()
-    )
-    try:
+    ) as live_store:
         yield live_store
-    finally:
-        live_store.driver.close()
 
 
 @pytest.fixture

@@ -22,7 +22,7 @@ from recon_graphrag import create_entity_resolver
 from recon_graphrag.graphdb.writer import CypherGraphWriter
 from tests.integration.factories import get_memgraph_store, get_neo4j_store
 from tests.integration.support import cleanup_graph, require_integration_env
-from tests.pipelines.test_writer_replacement import build_document
+from tests.graphdb.writer_scenarios import build_document
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -83,7 +83,7 @@ def claim_count(store: GraphStore, graph: str) -> int:
     return int(rows[0]["count"]) if rows else 0
 
 
-# --- B03: a retained claim survives its source chunk replacement ---
+# --- A retained claim survives its source chunk replacement ---
 
 
 def test_retained_claim_moves_to_the_replacement_chunk(case) -> None:
@@ -187,7 +187,7 @@ def test_claim_replacement_leaves_other_graph_claims_untouched(case) -> None:
         cleanup_graph(store, other)
 
 
-# --- B06: references must resolve against the replacement's chunks ---
+# --- References must resolve against the replacement's chunks ---
 
 
 class AutoCommitStore:
@@ -303,7 +303,7 @@ def test_shared_entity_reference_is_accepted_on_backends(case) -> None:
     assert claim_graph(store, graph, "claim:1")["source_chunks"] == ["doc:1:c0"]
 
 
-# --- B05: relationship identity must be validated before mutation ---
+# --- Relationship identity must be validated before mutation ---
 
 
 def relationship_rows(store: GraphStore, graph: str) -> list[dict]:
@@ -407,7 +407,7 @@ def test_custom_string_relationship_id_round_trips(case) -> None:
     ]
 
 
-# --- B01: child records must stay inside the document graph ---
+# --- Child records must stay inside the document graph ---
 
 
 def graph_node_count(store: GraphStore, graph: str) -> int:
@@ -467,7 +467,7 @@ def test_foreign_graph_preserves_existing_graph(case) -> None:
         cleanup_graph(store, other)
 
 
-# --- B04: entity identity is (graph_name, id); labels accumulate ---
+# --- Entity identity is (graph_name, id); labels accumulate ---
 
 
 def entity_rows(store: GraphStore, graph: str) -> list[dict]:
@@ -900,7 +900,7 @@ def test_concurrent_relationship_contributions_keep_one_edge(case) -> None:
 
 
 # ---------------------------------------------------------------------------
-# B07: a replaced chunk keeps its ID but changes text, so its vector goes stale
+# A replaced chunk keeps its ID but changes text, so its vector goes stale
 # ---------------------------------------------------------------------------
 
 VECTOR = [1.0] + [0.0] * (INDEX_DIM - 1)
@@ -1071,7 +1071,7 @@ def test_chunk_replacement_embeds_only_the_changed_chunk(case) -> None:
     assert unembedded_chunk_ids(store, graph) == {"doc:1:c1"}
 
 
-# --- B02: logical relationship identity and graph ownership ---
+# --- Logical relationship identity and graph ownership ---
 
 
 def seed_entities(store: GraphStore, graph: str, *ids: str) -> None:
@@ -1334,7 +1334,7 @@ def test_omitted_key_duplicate_is_rejected_on_both_paths(case, auto_commit) -> N
     assert relationship_edges(store, graph) == before
 
 
-# --- review F2: a changed domain label must keep embedding certification ---
+# --- A changed domain label must keep embedding certification ---
 
 
 class _FixedEmbedder:

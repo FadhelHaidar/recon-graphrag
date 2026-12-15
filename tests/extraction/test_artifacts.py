@@ -23,7 +23,7 @@ from recon_graphrag.models.graph import (
     load_graph_document_json,
     save_graph_document_json,
 )
-from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
+from tests.graphdb.writer_scenarios import StatefulFakeGraphStore
 
 
 def _sample_graph_document() -> GraphDocument:

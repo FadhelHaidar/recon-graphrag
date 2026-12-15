@@ -1,4 +1,4 @@
-"""F9 Phase 2: indexed fuzzy candidate discovery without changing outcomes.
+"""Indexed fuzzy candidate discovery without changing outcomes.
 
 The fuzzy pass used to scan the whole singleton pool per anchor and only then
 apply ``max_candidates_per_entity``. The index must return exactly what the scan

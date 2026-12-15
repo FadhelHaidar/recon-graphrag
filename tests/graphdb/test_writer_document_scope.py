@@ -1,4 +1,4 @@
-"""B01: the writer rejects child records that leave the document scope.
+"""The writer rejects child records that leave the document scope.
 
 State reads and reconciliation use the document graph, but each child row writes
 its own graph name. A foreign child therefore wrote outside the replaced graph
@@ -15,8 +15,8 @@ import pytest
 from recon_graphrag.models.graph import GraphDocument
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.graphdb.writer import CypherGraphWriter
-from tests.pipelines.test_writer_replacement import build_document
-from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
+from tests.graphdb.writer_scenarios import build_document
+from tests.graphdb.writer_scenarios import StatefulFakeGraphStore
 
 DOCUMENT_GRAPH = "tenant-a"
 FOREIGN_GRAPH = "tenant-b"

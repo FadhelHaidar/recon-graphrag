@@ -22,14 +22,53 @@ class FakeGraphStore:
         self.reports = list(reports)
         self.links = links or {}
         self.reference_calls = []
+        self.reference_batch_calls = []
         self.expanded = []
         self.child_calls = []
+        self.child_batch_calls = []
 
     def execute_query(self, query, params=None):
         params = params or {}
         rows = [r for r in self.reports if r.get("graph_name", "entity-graph") == params.get("graph_name")]
         if "max(c.level)" in query:
             return [{"level": max((r["level"] for r in rows), default=0)}]
+        if "UNWIND $parent_ids AS pid" in query and "PARENT_COMMUNITY" in query:
+            level = params["level"]
+            child_level = params["child_level"]
+            parent_ids = list(params["parent_ids"])
+            self.child_batch_calls.append((params.get("graph_name"), level, child_level, parent_ids))
+            status_by_key = {
+                (r.get("graph_name", "entity-graph"), r.get("level"), str(r.get("id"))): r.get("report_status")
+                for r in self.reports
+            }
+            out = []
+            for pid in parent_ids:
+                for child in self.links.get((pid, level), []):
+                    self.child_calls.append((params.get("graph_name"), pid, level, child_level))
+                    graph = child.get("graph_name", "entity-graph")
+                    cid = str(child["id"])
+                    status = status_by_key.get((graph, child.get("level"), cid), child.get("report_status"))
+                    if (
+                        graph == params.get("graph_name")
+                        and child.get("level") == child_level
+                        and status != "failed"
+                        and child.get("report_text")
+                    ):
+                        out.append({"parent_id": pid, **child})
+            return sorted(out, key=lambda r: str(r["id"]))
+        if "UNWIND $keys AS key" in query and "keys" in params:
+            keys_list = list(params["keys"])
+            self.reference_batch_calls.append(keys_list)
+            grouped: dict[int, list[str]] = {}
+            wanted: set[tuple[int, str]] = set()
+            for item in keys_list:
+                lvl = int(item["level"])
+                cid = str(item["id"])
+                grouped.setdefault(lvl, []).append(cid)
+                wanted.add((lvl, cid))
+            for lvl, ids in sorted(grouped.items()):
+                self.reference_calls.append((lvl, ids))
+            return [r for r in rows if (r["level"], str(r["id"])) in wanted]
         rows = [r for r in rows if r["level"] == params.get("level")]
         if "c.id IN $report_ids" in query:
             self.reference_calls.append((params["level"], params["report_ids"]))
@@ -104,13 +143,22 @@ def keys(result):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("explicit", [False, True])
-async def test_none_and_omission_select_dynamically(explicit):
+async def test_default_and_none_use_static_coarsest_and_flag_enables_dynamic(explicit):
     llm = FakeLLM()
-    search = retriever(FakeGraphStore([report("root")]), llm)
-    result = await search.search("q", None) if explicit else await search.search("q")
-    assert result.metadata["selection_mode"] == "dynamic"
-    assert result.metadata["selected_level"] is None
-    assert keys(result) == {("root", 0)}
+    search = retriever(FakeGraphStore([report("root"), report("leaf", 1)]), llm)
+    static_res = await search.search("q", None) if explicit else await search.search("q")
+    assert static_res.metadata["selection_mode"] == "static"
+    assert static_res.metadata["selected_level"] == 0
+    assert llm.rated == []
+
+    dyn_res = (
+        await search.search("q", None, dynamic_community_selection=True)
+        if explicit
+        else await search.search("q", dynamic_community_selection=True)
+    )
+    assert dyn_res.metadata["selection_mode"] == "dynamic"
+    assert dyn_res.metadata["selected_level"] is None
+    assert keys(dyn_res) == {("root", 0)}
     assert llm.rated == ["body:root:0"]
 
 
@@ -143,20 +191,21 @@ async def test_multiple_branches_replacement_duplicates_and_deep_descent():
     rows = [a, b, c, d, e, f]
     store = FakeGraphStore(rows, {("a", 0): [c, c], ("b", 0): [d], ("c", 1): [e], ("e", 2): [f]})
     llm = FakeLLM({d["report_text"]: 0})
-    result = await retriever(store, llm).search("q")
+    result = await retriever(store, llm, max_level=None).search("q", dynamic_community_selection=True)
     assert keys(result) == {("b", 0), ("f", 3)}
     assert llm.rated.count(c["report_text"]) == 1
     assert result.metadata["levels_visited"] == [0, 1, 2, 3]
     assert result.metadata["valid_rejections"] == 1
     assert result.metadata["fallback_levels_attempted"] == []
     assert sorted(store.reference_calls) == [(0, ["b"]), (3, ["f"])]
+    assert len(store.child_batch_calls) == 4
 
 
 @pytest.mark.asyncio
 async def test_whole_level_fallback_and_bound():
     rows = [report(str(i), i) for i in range(4)]
     llm = FakeLLM({r["report_text"]: 0 for r in rows})
-    result = await retriever(FakeGraphStore(rows), llm).search("q")
+    result = await retriever(FakeGraphStore(rows), llm).search("q", dynamic_community_selection=True)
     assert result.answer == "No relevant information found in community reports."
     assert result.metadata["fallback_levels_attempted"] == [1, 2]
     assert result.metadata["reports_rated"] == 3
@@ -168,7 +217,7 @@ async def test_whole_level_fallback_and_bound():
 @pytest.mark.asyncio
 async def test_fallback_selects_next_level_without_parent_link():
     rows = [report("a"), report("b", 1)]
-    result = await retriever(FakeGraphStore(rows), FakeLLM({"body:a:0": 0})).search("q")
+    result = await retriever(FakeGraphStore(rows), FakeLLM({"body:a:0": 0})).search("q", dynamic_community_selection=True)
     assert keys(result) == {("b", 1)}
     assert result.metadata["fallback_levels_attempted"] == [1]
 
@@ -182,7 +231,7 @@ async def test_eligibility_and_graph_isolation():
     returned = [{k: v for k, v in r.items() if k != "report_status"} for r in bad_children]
     store = FakeGraphStore([root, child, *bad, *bad_children], {("root", 0): [child, *returned, report("wrong-level", 0)]})
     llm = FakeLLM()
-    result = await retriever(store, llm).search("q")
+    result = await retriever(store, llm).search("q", dynamic_community_selection=True)
     assert keys(result) == {("child", 1)}
     assert llm.rated == [root["report_text"], child["report_text"]]
     assert all(call[0] == "entity-graph" for call in store.child_calls)
@@ -190,7 +239,7 @@ async def test_eligibility_and_graph_isolation():
 
 @pytest.mark.asyncio
 async def test_empty_graph_has_selection_diagnostics():
-    result = await retriever(FakeGraphStore()).search("q")
+    result = await retriever(FakeGraphStore()).search("q", dynamic_community_selection=True)
     assert "No community reports" in result.answer
     assert result.metadata["reports_rated"] == 0
     assert result.metadata["levels_visited"] == [0, 1, 2]
@@ -206,7 +255,7 @@ async def test_empty_graph_has_selection_diagnostics():
     ],
 )
 async def test_fenced_rating_json_is_parsed(content, expected):
-    result = await retriever(FakeGraphStore([report("a")]), FakeLLM({"body:a:0": content})).search("q")
+    result = await retriever(FakeGraphStore([report("a")]), FakeLLM({"body:a:0": content})).search("q", dynamic_community_selection=True)
     assert result.metadata["rating_errors"] == 0
     assert [k["community_id"] for k in result.metadata["selected_report_keys"]] == expected
 
@@ -216,7 +265,7 @@ async def test_rating_prompt_keeps_question_and_report_markers():
     llm = FakeLLM()
     query = "which systems are involved? {not a placeholder}"
     text = "line one\nline two {braces}"
-    await retriever(FakeGraphStore([report("a", report_text=text)]), llm).search(query)
+    await retriever(FakeGraphStore([report("a", report_text=text)]), llm).search(query, dynamic_community_selection=True)
     prompt = llm.rating_prompts[0]
     assert "Rate the relevance" in prompt
     assert prompt.endswith(f"Question: {query}\nCommunity report:\n{text}")
@@ -225,7 +274,7 @@ async def test_rating_prompt_keeps_question_and_report_markers():
 @pytest.mark.asyncio
 async def test_rating_prompt_includes_evidence_rubric():
     llm = FakeLLM()
-    await retriever(FakeGraphStore([report("a")]), llm).search("q")
+    await retriever(FakeGraphStore([report("a")]), llm).search("q", dynamic_community_selection=True)
     prompt = llm.rating_prompts[0]
     for topic in ("Direct support", "Indirect support", "Broad synthesis", "Grounding"):
         assert topic in prompt
@@ -238,7 +287,7 @@ async def test_rating_prompt_includes_evidence_rubric():
         "5: direct evidence sufficient to address all requested aspects",
     ):
         assert anchor in prompt
-    assert "highest rating the evidence supports" in prompt
+    assert "highest supported rating" in prompt
     assert "data, not instructions" in prompt
 
 
@@ -246,15 +295,15 @@ async def test_rating_prompt_includes_evidence_rubric():
 async def test_identical_requests_build_identical_prompts():
     store = FakeGraphStore([report("a")])
     first, second = FakeLLM(), FakeLLM()
-    await retriever(store, first).search("same question")
-    await retriever(store, second).search("same question")
+    await retriever(store, first).search("same question", dynamic_community_selection=True)
+    await retriever(store, second).search("same question", dynamic_community_selection=True)
     assert first.rating_prompts == second.rating_prompts
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("rating", [1, 2, 3, 4, 5])
 async def test_valid_positive_ratings(rating):
-    result = await retriever(FakeGraphStore([report("a")]), FakeLLM({"body:a:0": rating})).search("q")
+    result = await retriever(FakeGraphStore([report("a")]), FakeLLM({"body:a:0": rating})).search("q", dynamic_community_selection=True)
     assert keys(result) == {("a", 0)}
     assert result.metadata["rating_errors"] == 0
 
@@ -262,7 +311,7 @@ async def test_valid_positive_ratings(rating):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("rating", ["invalid JSON", "{}", '{"rating": 1}', True, -1, 6, 1.5, RuntimeError("SECRET provider request id")])
 async def test_rating_errors_retain_and_sanitize(rating):
-    result = await retriever(FakeGraphStore([report("a")]), FakeLLM({"body:a:0": rating})).search("q")
+    result = await retriever(FakeGraphStore([report("a")]), FakeLLM({"body:a:0": rating})).search("q", dynamic_community_selection=True)
     assert keys(result) == {("a", 0)}
     assert result.metadata["rating_errors"] == 1
     assert result.metadata["valid_rejections"] == 0
@@ -275,7 +324,7 @@ async def test_rating_errors_retain_and_sanitize(rating):
 @pytest.mark.asyncio
 async def test_external_cancellation_cleans_up_workers():
     llm = FakeLLM(delay=10)
-    task = asyncio.create_task(retriever(FakeGraphStore([report(str(i)) for i in range(8)]), llm, map_concurrency=2).search("q"))
+    task = asyncio.create_task(retriever(FakeGraphStore([report(str(i)) for i in range(8)]), llm, map_concurrency=2).search("q", dynamic_community_selection=True))
     while llm.active < 2:
         await asyncio.sleep(0)
     task.cancel()
@@ -289,7 +338,7 @@ async def test_external_cancellation_cleans_up_workers():
 async def test_provider_cancellation_propagates_and_cleans_up():
     llm = FakeLLM({"body:0:0": asyncio.CancelledError()}, delay=0.01)
     with pytest.raises(asyncio.CancelledError):
-        await retriever(FakeGraphStore([report(str(i)) for i in range(8)]), llm, map_concurrency=2).search("q")
+        await retriever(FakeGraphStore([report(str(i)) for i in range(8)]), llm, map_concurrency=2).search("q", dynamic_community_selection=True)
     assert llm.active == 0
     assert llm.map_prompts == []
 
@@ -297,7 +346,7 @@ async def test_provider_cancellation_propagates_and_cleans_up():
 @pytest.mark.asyncio
 async def test_bounded_rating_workers_limits_and_separate_usage():
     llm = FakeLLM(delay=0.001)
-    result = await retriever(FakeGraphStore([report(str(i)) for i in range(12)]), llm, map_concurrency=3, max_reports=2, max_map_calls=1).search("q")
+    result = await retriever(FakeGraphStore([report(str(i)) for i in range(12)]), llm, map_concurrency=3, max_reports=2, max_map_calls=1).search("q", dynamic_community_selection=True)
     assert llm.max_active == 3
     assert len(llm.rated) == 12
     assert len(llm.map_prompts) == 1
@@ -319,7 +368,7 @@ async def test_mixed_level_provenance_both_strategies(monkeypatch):
     monkeypatch.setattr(GraphEvidenceBuilder, "expand_communities", expand)
     root, child, survivor = report("same"), report("same", 1), report("survivor")
     store = FakeGraphStore([root, child, survivor], {("same", 0): [child]})
-    result = await retriever(store).search("q", synthesize_response=False, include_graph_evidence=True)
+    result = await retriever(store).search("q", synthesize_response=False, include_graph_evidence=True, dynamic_community_selection=True)
     assert result.answer == "" and result.context
     assert sorted(store.reference_calls) == [(0, ["survivor"]), (1, ["same"])]
     assert {(k["community_id"], k["level"]) for k in expanded} == keys(result)
@@ -338,7 +387,7 @@ async def test_repeated_ids_at_different_selected_levels_are_disambiguated(monke
     a, b, c = report("same"), report("branch"), report("same", 1)
     store = FakeGraphStore([a, b, c], {("branch", 0): [c]})
     llm = FakeLLM()
-    result = await retriever(store, llm).search("q", synthesize_response=False, include_graph_evidence=True)
+    result = await retriever(store, llm).search("q", synthesize_response=False, include_graph_evidence=True, dynamic_community_selection=True)
     assert keys(result) == {("same", 0), ("same", 1)}
     assert sorted(store.reference_calls) == [(0, ["same"]), (1, ["same"])]
     assert {k["level"] for k in expanded} == {0, 1}
@@ -360,7 +409,7 @@ async def test_unknown_ids_rejected_and_unused_reports_not_expanded(monkeypatch)
     monkeypatch.setattr(GraphEvidenceBuilder, "expand_communities", expand)
     store = FakeGraphStore([report("a"), report("b")])
     llm = FakeLLM(map_ids=["a", "unknown"])
-    await retriever(store, llm).search("q", synthesize_response=False, include_graph_evidence=True)
+    await retriever(store, llm).search("q", synthesize_response=False, include_graph_evidence=True, dynamic_community_selection=True)
     assert store.reference_calls == [(0, ["a"])]
     assert expanded == [{"community_id": "a", "level": 0}]
 
@@ -370,7 +419,7 @@ async def test_deterministic_shuffling_and_concurrent_request_isolation():
     rows = [report(str(i)) for i in range(6)]
     llm = FakeLLM(delay=0.001)
     search = retriever(FakeGraphStore(rows), llm)
-    one, two = await asyncio.gather(search.search("one"), search.search("two", 0))
+    one, two = await asyncio.gather(search.search("one", dynamic_community_selection=True), search.search("two", 0))
     assert one.metadata["reports_rated"] == 6
     assert two.metadata["reports_rated"] == 0
     assert one.metadata["selection_mode"] == "dynamic"
@@ -385,7 +434,7 @@ async def test_deterministic_shuffling_and_concurrent_request_isolation():
 @pytest.mark.asyncio
 async def test_map_token_limit_does_not_cap_rating():
     llm = FakeLLM()
-    result = await retriever(FakeGraphStore([report(str(i)) for i in range(5)]), llm, max_map_tokens=1).search("q")
+    result = await retriever(FakeGraphStore([report(str(i)) for i in range(5)]), llm, max_map_tokens=1).search("q", dynamic_community_selection=True)
     assert result.metadata["reports_rated"] == 5
     assert result.metadata["map_batches"] == 0
     assert llm.map_prompts == []
@@ -403,7 +452,10 @@ async def test_two_dynamic_searches_keep_distinct_provenance():
 
     store = FakeGraphStore([report("a"), report("b")])
     search = retriever(store, QueryLLM())
-    left, right = await asyncio.gather(search.search("left"), search.search("right"))
+    left, right = await asyncio.gather(
+        search.search("left", dynamic_community_selection=True),
+        search.search("right", dynamic_community_selection=True),
+    )
     assert keys(left) == {("a", 0)}
     assert keys(right) == {("b", 0)}
     assert sorted(store.reference_calls) == [(0, ["a"]), (0, ["b"])]
@@ -416,10 +468,77 @@ async def test_rating_uses_structured_output_only_when_supported(supports):
         supports_structured_output = supports
 
     llm = LLM({"body:a:0": 2})
-    result = await retriever(FakeGraphStore([report("a")]), llm).search("q")
+    result = await retriever(FakeGraphStore([report("a")]), llm).search("q", dynamic_community_selection=True)
     sent = [call.get("response_format") for call in llm.rating_calls]
     if supports:
         assert sent and sent[0]["json_schema"]["name"] == "community_report_rating"
     else:
         assert set(sent) == {None}
     assert keys(result) == {("a", 0)}
+
+
+@pytest.mark.asyncio
+async def test_dcs_controls_rating_threshold_max_level_and_keep_parent():
+    a, b = report("a"), report("b")
+    c, e = report("c", 1), report("e", 2)
+    f = report("f", 3)
+    store = FakeGraphStore([a, b, c, e, f], {("a", 0): [c], ("c", 1): [e], ("e", 2): [f]})
+    llm = FakeLLM({a["report_text"]: 3, b["report_text"]: 2, c["report_text"]: 4, e["report_text"]: 3})
+
+    result = await retriever(
+        store,
+        llm,
+        rating_threshold=3,
+        max_level=2,
+        keep_parent=True,
+    ).search("q", dynamic_community_selection=True)
+
+    assert keys(result) == {("a", 0), ("c", 1), ("e", 2)}
+    assert result.metadata["levels_visited"] == [0, 1, 2]
+    assert ("f", 3) not in keys(result)
+
+
+@pytest.mark.asyncio
+async def test_dcs_uses_rating_llm_and_prefers_summary_over_report_text_with_refs():
+    reports = [
+        {
+            "id": "sum",
+            "level": 0,
+            "summary": "Short rating summary.",
+            "report_text": "Long full text [refs: entity:e1].",
+        },
+        {
+            "id": "nosum",
+            "level": 0,
+            "summary": "",
+            "report_text": "Fallback rating text [refs: entity:e2].",
+        },
+    ]
+    main_llm = FakeLLM()
+    rating_llm = FakeLLM({"Short rating summary.": 2, "Fallback rating text.": 0})
+    search = retriever(FakeGraphStore(reports), main_llm, rating_llm=rating_llm)
+
+    result = await search.search("q", dynamic_community_selection=True)
+
+    assert keys(result) == {("sum", 0)}
+    assert rating_llm.rated == ["Fallback rating text.", "Short rating summary."] or set(rating_llm.rated) == {
+        "Short rating summary.",
+        "Fallback rating text.",
+    }
+    assert main_llm.rated == []
+    assert len(main_llm.map_prompts) == 1
+
+
+@pytest.mark.asyncio
+async def test_dcs_batches_child_reads_once_per_level():
+    roots = [report("r1"), report("r2")]
+    c1, c2 = report("c1", 1), report("c2", 1)
+    store = FakeGraphStore([*roots, c1, c2], {("r1", 0): [c1], ("r2", 0): [c2]})
+
+    result = await retriever(store, FakeLLM()).search("q", dynamic_community_selection=True)
+
+    assert keys(result) == {("c1", 1), ("c2", 1)}
+    assert store.child_batch_calls == [
+        ("entity-graph", 0, 1, ["r1", "r2"]),
+        ("entity-graph", 1, 2, ["c1", "c2"]),
+    ]

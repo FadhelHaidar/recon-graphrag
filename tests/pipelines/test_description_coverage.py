@@ -18,9 +18,8 @@ from recon_graphrag.extraction.types import (
 )
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.utils.tokens import ApproximateTokenCounter
-from tests.extraction.test_description_summarizer import SummaryStore
-from tests.pipelines.test_writer_replacement import make_writer
-from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
+from tests.pipelines.test_description_summarizer import SummaryStore
+from tests.graphdb.writer_scenarios import StatefulFakeGraphStore, make_writer
 
 
 def entity_document(descriptions, *, document_id="document", graph_name="quality"):

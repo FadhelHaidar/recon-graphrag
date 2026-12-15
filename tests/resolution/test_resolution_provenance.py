@@ -11,10 +11,10 @@ from recon_graphrag.resolution.memgraph.resolver import (
     MemgraphEntityResolver as _MemgraphEntityResolver,
 )
 from recon_graphrag.resolution.neo4j.resolver import Neo4jEntityResolver as _Neo4jEntityResolver
-from tests.graphdb.memgraph.test_memgraph_entity_resolution import (
+from tests.resolution.memgraph.test_memgraph_entity_resolution import (
     FakeGraphStore as MemgraphStore,
 )
-from tests.graphdb.neo4j.test_neo4j_entity_resolution import (
+from tests.resolution.neo4j.test_neo4j_entity_resolution import (
     FakeGraphStore as Neo4jStore,
 )
 

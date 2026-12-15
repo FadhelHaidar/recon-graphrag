@@ -1,4 +1,4 @@
-"""B04: entity identity is separate from the domain label.
+"""Entity identity is separate from the domain label.
 
 The writer used to merge on ``(:__Entity__:{label} {id, graph_name})``. A node
 that lacked the incoming domain label, or carried an older label, was therefore
@@ -18,8 +18,8 @@ from recon_graphrag.graphdb._provenance import encode_contributions
 from recon_graphrag.graphdb._writer_helpers import build_rebuild_entity_rows
 from recon_graphrag.graphdb.base import GraphStore
 from recon_graphrag.graphdb.writer import CypherGraphWriter
-from tests.pipelines.test_writer_replacement import build_document
-from tests.pipelines.writer_scenarios import StatefulFakeGraphStore
+from tests.graphdb.writer_scenarios import build_document
+from tests.graphdb.writer_scenarios import StatefulFakeGraphStore
 
 GRAPH = "entity-graph"
 

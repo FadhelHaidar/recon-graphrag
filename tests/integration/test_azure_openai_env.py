@@ -1,4 +1,6 @@
 import math
+import os
+
 import pytest
 
 from recon_graphrag import create_embedder, create_llm
@@ -15,14 +17,12 @@ REQUIRED_ENV = [
 
 
 def _azure_env_or_skip():
-    import os
-
     require_integration_env(RUN_FLAG, REQUIRED_ENV, "Azure OpenAI integration tests")
 
-    endpoint = os.environ["AZURE_OPENAI_ENDPOINT"].rstrip("/")
     return {
         "api_key": os.environ["AZURE_OPENAI_API_KEY"],
-        "base_url": f"{endpoint}/openai/v1/",
+        "azure_endpoint": os.environ["AZURE_OPENAI_ENDPOINT"],
+        "api_version": os.getenv("AZURE_OPENAI_API_VERSION", "2024-06-01"),
         "llm_deployment": os.environ["AZURE_OPENAI_LLM_DEPLOYMENT_NAME"],
         "embed_deployment": os.environ["AZURE_OPENAI_EMBED_MODEL_DEPLOYMENT_NAME"],
     }
@@ -33,10 +33,11 @@ def _azure_env_or_skip():
 async def test_azure_openai_llm_env_endpoint():
     env = _azure_env_or_skip()
     llm = create_llm(
-        "openai",
+        "azure_openai",
         model_name=env["llm_deployment"],
         api_key=env["api_key"],
-        base_url=env["base_url"],
+        azure_endpoint=env["azure_endpoint"],
+        api_version=env["api_version"],
     )
 
     try:
@@ -55,10 +56,11 @@ async def test_azure_openai_llm_env_endpoint():
 async def test_azure_openai_embedding_env_endpoint():
     env = _azure_env_or_skip()
     embedder = create_embedder(
-        "openai",
+        "azure_openai",
         model=env["embed_deployment"],
         api_key=env["api_key"],
-        base_url=env["base_url"],
+        azure_endpoint=env["azure_endpoint"],
+        api_version=env["api_version"],
     )
 
     try:
