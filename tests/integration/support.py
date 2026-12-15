@@ -154,6 +154,12 @@ def validate_live_env(run_flag: str, backends: Sequence[str]) -> tuple[str, str,
     return llm_provider, embedder_provider, list(dict.fromkeys(missing))
 
 
+def configured_embedding_dim(default: int = 1536) -> int:
+    """Return the configured ``EMBEDDING_DIM`` or *default*."""
+    raw = os.getenv("EMBEDDING_DIM")
+    return int(raw) if raw else default
+
+
 def ensure_indexes(store, embedding_dim: int) -> bool:
     """Create or verify indexes and return False for a reused Memgraph index."""
     from recon_graphrag import IndexManager

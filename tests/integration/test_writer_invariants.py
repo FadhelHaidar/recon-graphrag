@@ -30,7 +30,11 @@ from recon_graphrag.pipelines.graphrag_pipeline import GraphBuilderPipeline
 from recon_graphrag import create_entity_resolver
 from recon_graphrag.graphdb.writer import CypherGraphWriter
 from tests.integration.factories import get_memgraph_store, get_neo4j_store
-from tests.integration.support import cleanup_graph, require_integration_env
+from tests.integration.support import (
+    cleanup_graph,
+    configured_embedding_dim,
+    require_integration_env,
+)
 from tests.graphdb.writer_scenarios import build_document
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -46,7 +50,7 @@ def backend(request):
         fail_on_missing=True,
     )
     store = get_neo4j_store() if request.param == "neo4j" else get_memgraph_store()
-    store.create_indexes()
+    store.create_indexes(embedding_dim=configured_embedding_dim())
     try:
         yield store
     finally:

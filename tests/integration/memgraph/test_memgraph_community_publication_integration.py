@@ -26,6 +26,7 @@ from tests.integration.community_publication_scenarios import (
     controlled_layout_rows,
 )
 from tests.integration.conftest import scoped_store_context
+from tests.integration.support import configured_embedding_dim
 
 RUN_FLAG = "RUN_DATABASE_INTEGRATION_TESTS"
 GRAPH_NAME = "memgraph-community-publication-integration"
@@ -117,7 +118,7 @@ def memgraph_store():
     ) as store:
         preflight_memgraph_mage(store)
         cleanup_memgraph_publication_graph(store)
-        store.create_indexes()
+        store.create_indexes(embedding_dim=configured_embedding_dim())
         try:
             yield store
         finally:

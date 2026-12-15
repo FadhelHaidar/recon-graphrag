@@ -14,7 +14,11 @@ from recon_graphrag import (
     create_community_detector,
     create_entity_resolver,
 )
-from tests.integration.support import cleanup_graph, single_count
+from tests.integration.support import (
+    cleanup_graph,
+    configured_embedding_dim,
+    single_count,
+)
 
 
 def seed_entities(
@@ -437,7 +441,7 @@ def assert_uid_contract(store, graph_name: str) -> None:
             {"id": f"{graph_name}:legacy-2", "name": "Legacy Two"},
         ],
     )
-    store.create_indexes()
+    store.create_indexes(embedding_dim=configured_embedding_dim())
 
     backfilled = store.execute_query(
         """

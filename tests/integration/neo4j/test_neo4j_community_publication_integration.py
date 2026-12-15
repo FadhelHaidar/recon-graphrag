@@ -25,6 +25,7 @@ from tests.integration.community_publication_scenarios import (
     controlled_layout_rows,
 )
 from tests.integration.conftest import scoped_store_context
+from tests.integration.support import configured_embedding_dim
 
 RUN_FLAG = "RUN_DATABASE_INTEGRATION_TESTS"
 GRAPH_NAME = "neo4j-community-publication-integration"
@@ -113,7 +114,7 @@ def neo4j_store():
     ) as store:
         preflight_neo4j_graph_data_science(store)
         cleanup_neo4j_publication_graph(store)
-        store.create_indexes()
+        store.create_indexes(embedding_dim=configured_embedding_dim())
         try:
             yield store
         finally:
