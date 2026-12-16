@@ -15,14 +15,16 @@ This creates:
 | `entity-embeddings` | Vector | `__Entity__.embedding` |
 | `entity-names` | Fulltext | `__Entity__.name` |
 | `community-report-embeddings` | Vector | `Community.report_embedding` |
+| Property indexes (6 composite in Neo4j; 9 single-property in Memgraph) | Range / label-property | `Chunk(graph_name, id)`, `__Entity__(graph_name, id/canonical_key/human_readable_id)`, `Claim(graph_name, id)`, `Community(graph_name, level)` |
 
-`create_indexes()` also installs the `CommunityGeneration` uniqueness constraint. Community detection requires this constraint and fails closed without it.
+`create_indexes()` also installs `CommunityGeneration` and `uid` uniqueness constraints. Community detection requires the `CommunityGeneration` constraint and fails closed without it.
 
 These indexes power:
 
 - Semantic search over entities.
 - Keyword search over entity names.
 - Semantic primer search for DRIFT mode (community report vectors).
+- Scoped lookups for mixed context, citations, Global search, and DRIFT search.
 
 ---
 
@@ -151,10 +153,10 @@ store.create_indexes(
 
 ## Verify indexes
 
-Each backend has an internal `IndexManager` with a `verify()` helper that prints the created indexes and node/relationship counts. You can access it through the backend-specific module:
+`IndexManager` provides a `verify()` helper that prints existing indexes and node/relationship counts. Import the dispatching `IndexManager` factory from the top-level package or a backend module:
 
 ```python
-from recon_graphrag.graphdb.neo4j.index_manager import IndexManager
+from recon_graphrag import IndexManager
 
 IndexManager(store).verify()
 ```
@@ -170,7 +172,7 @@ This is useful during development to confirm that:
 
 If you change the embedding dimension, explicitly drop and recreate the managed indexes.
 Schedule maintenance: queries can fail while indexes are absent. This operation does not delete graph records.
-`drop_indexes()` drops only the managed vector and fulltext indexes. It keeps the identity and `CommunityGeneration` constraints.
+`drop_indexes()` drops only the managed vector and fulltext indexes. It keeps uniqueness constraints and property indexes.
 
 ```python
 store.drop_indexes()
@@ -183,7 +185,7 @@ Existing vectors must also match the new dimension. Regenerate them with the mat
 
 ## Backend-specific `IndexManager`
 
-Both backends still have an internal `IndexManager` (`recon_graphrag.graphdb.neo4j.index_manager` and `recon_graphrag.graphdb.memgraph.index_manager`) that `create_indexes()` delegates to. You do not need to use it directly unless you are extending a backend.
+`IndexManager(store)` in `recon_graphrag.graphdb.index_manager` dispatches to the backend implementations (`recon_graphrag.graphdb.neo4j.index_manager` and `recon_graphrag.graphdb.memgraph.index_manager`) that `create_indexes()` calls. Use backend modules directly only when extending a backend.
 
 ---
 

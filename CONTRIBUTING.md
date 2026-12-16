@@ -120,7 +120,7 @@ Use [Conventional Commits](https://www.conventionalcommits.org/) so that automat
 | `perf:` | Yes — patch bump | Performance improvements |
 | `docs:` | Yes — patch bump | Documentation changes |
 | `chore:` | No | Routine maintenance |
-| `refactor:` | No | Code refactoring |
+| `refactor:` | Yes — patch bump | Code refactoring |
 | `test:` | No | Test changes |
 | `ci:` | No | CI/CD changes |
 | `build:` | No | Build/dependency changes |
@@ -133,7 +133,7 @@ feat: add Ollama embedder provider
 fix: handle empty entity resolution candidates
 ```
 
-Documentation-only PRs should use `docs:` so they do not trigger a version bump.
+Maintenance-only PRs should use `chore:`, `test:`, `ci:`, or `build:` so they do not trigger a version bump. `docs:` and `refactor:` commits create release entries.
 
 ### Breaking changes and major version bumps
 
@@ -207,7 +207,7 @@ class BaseLLM(Protocol):
     async def ainvoke(self, prompt: str, **kwargs) -> LLMResponse: ...
 ```
 
-**`ABC`** — subclasses inherit shared logic and override abstract methods:
+**Base classes with shared template logic** — subclasses inherit shared behavior and override backend hooks:
 
 ```python
 class BaseEntityResolver(ABC):
@@ -215,9 +215,8 @@ class BaseEntityResolver(ABC):
         entities = self._load_entities(*args, **kwargs)
         ...
 
-    @abstractmethod
-    def _load_entities(self, *args, **kwargs):  # backend-specific
-        ...
+    def _merge_group_in_tx(self, group, resolve_property, executor):  # backend-specific
+        raise NotImplementedError
 ```
 
 ### Current inventory
@@ -231,7 +230,7 @@ class BaseEntityResolver(ABC):
 | `TokenCounter` | `Protocol` | Utility contract, no shared code |
 | `CypherGraphWriter` | Concrete | Single Cypher writer shared by all Cypher backends; no subclassing |
 | `BaseEntityResolver` | `ABC` | Template method with shared resolution, fuzzy, and LLM logic |
-| `BaseCommunityDetector` | `ABC` | Template method with shared Leiden publication logic |
+| `BaseCommunityDetector` | Base class | Template methods with shared Leiden publication logic (`NotImplementedError` hooks) |
 | `BaseRetriever` | `Protocol` | Single abstract method, no shared code |
 
 ### Rules

@@ -444,8 +444,8 @@ Claims are automatically available downstream:
 
 - **Community reports** — claims linked to community entities are included in
   the report context and can be cited as evidence in findings.
-- **Global search** — map-phase outputs can reference claims, which
-  resolve to source chunk citations.
+- **Global search** — global search resolves claims cited in community reports
+  to source chunk citations.
 
 Claims are optional. The pipeline works without them; they simply add another
 layer of structured evidence when enabled.

@@ -118,7 +118,7 @@ select reports (static per level by default; dynamic hierarchy walk when enabled
   -> drop points with score <= 0 and sort remaining points by score DESC
   -> pack points into reduce_budget_tokens
   -> run at most one LLM reduce call for the final answer
-  -> resolve citations in batch from map references and used community reports
+  -> resolve citations in batch from used community reports
 ```
 
 ```python
@@ -145,8 +145,8 @@ Query: "What are the main themes in this dataset?"
   ↓ pack into batches (map_budget_tokens=12000)
 Batch 0: [0, 1]
   ↓ LLM map call
-Map output: { answer: "Themes include human ambition, time, space...", helpfulness: 75, report_ids: [...] }
-  ↓ filter (helpfulness > 0) and sort
+Map output: { points: [{ description: "Themes include human ambition, time, space...", score: 75, report_ids: ["1"] }] }
+  ↓ drop points with score <= 0 and sort by score DESC
   ↓ LLM reduce call
 Final answer: "The main themes are human ambition, exploration of time and space..."
   ↓ resolve citations from report_json references
@@ -271,19 +271,9 @@ evidence answering part of the question, `4` covering most requested aspects, `5
 sufficient to address all requested aspects. When two positive anchors both seem to
 fit, the lower one is used.
 
-Only the `0` versus positive split changes behavior: `1`-`5` all keep the report and
-queue its children, and the rating does not weight map helpfulness, the reduce
-ranking, or the token budget. The rating reason is validated as a string and is not
-exposed in metadata or logs.
+A report stays eligible when `rating >= rating_threshold` (default `1`, valid range `1`-`5`). Ratings at or above `rating_threshold` queue child communities when `child_level <= max_level`, and do not weight map scores, reduce ranking, or token budgets. The rating reason is validated as a string and is excluded from metadata and logs.
 
-Prompt construction is deterministic for a given question and report text; model
-output is not. The SDK does not cache ratings, retry with a rewritten prompt, or pin
-temperature, so the same question can still rate the same report differently between
-runs. Fix the model and generation settings in the application, and use temperature
-`0` where the provider supports it, to reduce that variation without eliminating it.
-Response caching and invalidation belong in the application, not the SDK.
-A provider error or an unparsable rating keeps the report with rating `1` and
-increments `rating_errors`, so a failure is never read as a deliberate `0`.
+Prompt construction is deterministic for a given question and report text; model output is not. The SDK does not cache ratings, retry with a rewritten prompt, or pin temperature. Fix the model and generation settings in your application, using temperature `0` when supported, to reduce run-to-run variation. Response caching and invalidation belong in the application, not the SDK. A provider error or an unparsable rating assigns `rating_threshold` and increments `rating_errors`, so a failure is never treated as a valid rejection.
 
 ### Context-only mode (`synthesize_response=False`)
 
@@ -326,9 +316,8 @@ When synthesis is skipped, metadata also sets `synthesize_response=False` and
 without provider text. If every batch fails, `context_failed` is `True` and `result`
 carries empty `answer` and `context`.
 
-Global citations resolve explicit map-phase references to entities, relationships, or
-claims, plus validated references from the used community reports' structured
-`report_json` or rendered `[refs: ...]` text.
+Global citations resolve validated references from the used community reports'
+structured `report_json` (`findings[*].references`) or rendered `[refs: ...]` text.
 
 ---
 
@@ -367,34 +356,35 @@ failed fold never enter the fallback.
 
 ```text
 Query: "How does Hans Zimmer connect Inception to Dune?"
-  ↓ Phase 1: Primer
-  ↓ embed query → vector search community reports (primer_top_k=3)
+  ↓ Phase 1: Primer (with default use_hyde=True)
+  ↓ sample embedded reports → LLM writes hypothetical report → embed → search reports (primer_top_k=3)
 Reports: [1 ("Hans Zimmer composed scores for...")]
   ↓ LLM generates initial answer + follow-ups
 Primer: { answer: "Zimmer composed for both...", score: 65,
           follow_ups: ["What films did Zimmer score for Nolan?",
                        "How did Zimmer's style evolve between Inception and Dune?"] }
   ↓ Phase 2: Traversal (2 rounds, up to 2 selected questions each)
-  ↓ round 1 selects action:1 and action:2 from the shuffled pending pool
+  ↓ round 1 sorts pending pool by (-parent_score, depth, id) and selects action:1 and action:2
   ↓ action:1 — "What films did Zimmer score for Nolan?"
     → local entity retrieval (top_k=10): [Hans_Zimmer, Christopher_Nolan, ...]
     → LLM scores 80, no new questions
   ↓ action:2 — "How did Zimmer's style evolve between Inception and Dune?"
     → local entity retrieval: [Hans_Zimmer, Inception, Dune, ...]
     → LLM scores 45, 1 follow-up queued for the next round
-  ↓ round 2 selects action:3 (the queued follow-up) from the pool
+  ↓ round 2 sorts the pool and selects action:3 (the queued follow-up)
   ↓ action:3 — follow-up from action:2
     → local entity retrieval → LLM scores 30
   ↓ Phase 3: Reduction
-  ↓ sort completed actions by score: [action:1 (80), action:2 (45), action:3 (30)]
+  ↓ sort completed positive actions (including primer): [action:1 (80), primer (65), action:2 (45), action:3 (30)]
   ↓ pack into reduce_budget_tokens=12000
+  ↓ resolve deferred citations for packed actions + primer reports
   ↓ LLM synthesizes final answer
-  ↓ resolve citations from local chunks + primer report references
 ```
 
-Total LLM calls: 1 (primer) + 3 (actions) + 1 (reduce) = 5. Two rounds with
-two selected questions each allow at most four actions; generation stopped
-after three because no further questions remained.
+Total LLM calls: 1 (HyDE) + 1 (primer) + 3 (actions) + 1 (reduce) = 6. Two rounds
+with two selected questions each allow at most four actions; generation stopped
+after three because no further questions remained. Set `use_hyde=False` to embed
+the query directly and skip the HyDE call.
 
 | Parameter | Description |
 | --- | --- |
@@ -509,9 +499,8 @@ Mode-specific behavior:
 | **Global** | Level resolution, report reading, batching, map phase, citation resolution | Final reduce synthesis |
 
 > **Note:** For global search, `synthesize_response=False` skips the final
-> reduce LLM call but still runs map-phase LLM calls for relevance scoring and
-> reference extraction. This is by design — map calls provide the scored
-> partial answers that form the context.
+> reduce LLM call but still runs map-phase LLM calls for scored-point extraction.
+> Map calls produce the scored points packed into `context`.
 
 > **Note:** Do not confuse `synthesize_response` with
 > `synthesize_citation_metadata`. The former controls whether the LLM generates
@@ -580,9 +569,9 @@ Current citation behavior:
   document/chunk citations.
 - **DRIFT** includes the same local evidence citations alongside community
   context.
-- **Global** resolves validated map references and references from used
-  community reports (`report_json` first, then `[refs: ...]` fallback) with
-  `target_type` of `entity`, `relationship`, or `claim`.
+- **Global** resolves references from used community reports (`report_json`
+  first, then `[refs: ...]` fallback) with `target_type` of `entity`,
+  `relationship`, or `claim`.
 
 Citation resolution is graph-scoped. A query on one `graph_name` will not resolve
 chunks, claims, or entities from another graph.
@@ -611,20 +600,21 @@ for edge in result.graph["edges"]:
 | `provenance` | `graph_name`, `mode`, the contributing community reports (`id`, `level`, plus mode-specific fields), and any `warnings`. |
 | `truncation` | `applied`, `dropped_nodes`, `dropped_edges`, `limits`, and the `reasons` behind every cut. |
 
-The field defaults to `{}`; with the flag off, no extra reads happen. `origin`
+The field defaults to `{}`; with the flag off, no extra reads happen. Node `origin`
 is `retrieved` (direct graph fact), `community_member` (expanded report
-member), or `edge_endpoint` (node only present because an edge points at it).
+member), or `edge_endpoint` (node only present because an edge points at it);
+expanded community edges use `community_expansion`.
 
 What gets included, per mode:
 
 - **Local** — the entities and relationships that survived mixed-context token
   packing. Community reports included in
   the context are expanded into their member entities and edges.
-- **DRIFT** — each action keeps its own evidence on `DriftAction.graph`; the
-  result merges only actions packed into the final reduction
-  (`provenance.retained_actions`, with `explored_actions` listed but excluded).
-  The primer's selected reports are expanded only when the primer reached
-  reduction. The local-style fallback path uses the local selection.
+- **DRIFT** — graph evidence builds once at reduction from packed action
+  contexts (`provenance.retained_actions`, with `explored_actions` listed as
+  excluded). `DriftAction.graph` stays `{}`. The primer's selected reports
+  expand only when the primer reached reduction. The local-style fallback path
+  uses the local selection.
 - **Global** — only partial answers that fit the actual reduce-stage token
   packing are considered; the community reports behind them are expanded at the
   searched level. Reports that were merely read or mapped are not expanded.
@@ -796,8 +786,9 @@ These links identify evidence; they do not prove that every answer claim is corr
 
 **Question:** `"How does Hans Zimmer connect Inception to Dune?"`
 
-**Step 1 — Select primer reports.** The query embedding searches community
-report vectors at the requested hierarchy level.
+**Step 1 — Select primer reports.** By default (`use_hyde=True`), HyDE generates
+and embeds a hypothetical report to search community report vectors. It falls back
+to the query embedding on failure.
 
 **Step 2 — Plan focused actions.** The primer LLM proposes follow-up questions
 grounded in the selected report text.
@@ -871,12 +862,11 @@ batches than the limit, later batches are dropped and never processed.
 
 #### Step 4 — Map phase: one LLM call per batch
 
-Each batch is sent to the LLM. The LLM is asked to:
+Each batch goes to the LLM. The LLM returns JSON `"points"`, each containing:
 
-- Write a partial answer using only the reports in the batch.
-- Rate how helpful those reports are for the question (0-100).
-- List report IDs it used.
-- List entity/claim/relationship references it found in the text.
+- A self-contained `description` supported by the reports in the batch.
+- A relevance `score` (0-100).
+- Exact `report_ids` copied from the batch headers.
 
 **Input to the map LLM (Batch 0):**
 
@@ -965,8 +955,8 @@ Question: What are the most common themes across science-fiction films?
 
 Partial Answers (sorted by helpfulness):
 
-[Score 75] Science-fiction films in this corpus share themes of human ambition,
-exploration of time and space, and emotionally intense musical scores...
+[Score 75] Science-fiction films in this corpus share themes of human ambition, exploration of time and space, and intense scores by Hans Zimmer.
+Reports: 1
 ```
 
 **Output from the reduce LLM:**
@@ -981,22 +971,18 @@ philosophical depth.
 
 Again, this is new text, not a copy of any stored summary.
 
-#### Step 7 — Resolve citations from map and report references
+#### Step 7 — Resolve citations from used community report references
 
-The system combines two reference sources:
+For each report ID cited in the retained scored points (and validated against
+its batch), the retriever reads `Community.report_json` and extracts
+`findings[*].references`. If a report lacks structured references, it falls back
+to parsing `[refs: ...]` blocks from `report_text`.
 
-1. **Map output references** — the `references` array returned by each map call.
-2. **Used community report references** — for each report ID the map phase
-   actually used, the retriever reads `Community.report_json` and extracts
-   `findings[*].references`. If a report has no structured references, it falls
-   back to parsing `[refs: ...]` blocks from `report_text`.
+The retriever keeps supported `target_type` values (`entity`, `relationship`,
+and `claim`) and removes duplicate `(target_type, target_id)` pairs. It resolves
+chunk citations with the same graph-scoped resolver as Local and DRIFT.
 
-The retriever filters both lists to supported `target_type` values: `entity`, `relationship`, and `claim`.
-It removes duplicate `(target_type, target_id)` pairs.
-It resolves chunk citations with the same graph-scoped resolver as Local and DRIFT.
-
-Using the example above, the map output references do not match stored entity
-IDs. However, the structured `report_json` for `1` contains validated
+In this example, the structured `report_json` for `"1"` provides validated
 references:
 
 ```json
@@ -1040,9 +1026,8 @@ SearchResult(
     Citation(document_id="smoke-source", chunk_id="chunk:3", page_start=4, page_end=4, excerpt="Denis Villeneuve directed Dune..."),
     Citation(document_id="smoke-source", chunk_id="chunk:4", page_start=5, page_end=5, excerpt="Oppenheimer was directed by Christopher Nolan..."),
   ],
-  sources=[
-    DocumentSource(document_id="smoke-source", document_name=None, chunk_list=[...])
-  ],
+  # `result.sources` groups these citations by document via a property:
+  # [DocumentSource(document_id="smoke-source", document_name=None, chunk_list=[...])]
   metadata={
     "selected_level": 0,
     "reports_available": 2,
@@ -1156,13 +1141,13 @@ Common keys across modes:
 | `map_batches` | global | Number of map-phase batches |
 | `map_succeeded` | global | Batches that produced a partial answer |
 | `map_failed` | global | Batches that errored |
-| `map_filtered_zero` | global | Batches filtered for zero helpfulness |
+| `map_filtered_zero` | global | Succeeded batches that emitted zero positive-score points |
 | `reduce_partials_used` | global | Partial answers included in reduce |
 | `source_report_ids_used` | global | Number of distinct community report IDs used for source resolution |
 | `source_references_extracted` | global | Total distinct references fed to citation resolution |
 | `source_citations_resolved` | global | Number of citations returned |
 | `source_resolution_errors` | global | Non-fatal error messages from report reading/reference extraction/citation resolution |
-| `elapsed_ms` | all | Total wall-clock time |
+| `elapsed_ms` | global, drift (`drift_trace`) | Global sets top-level `metadata["elapsed_ms"]`; DRIFT sets `drift_trace["phase_ms"]["total"]` and `drift_trace["phase_tokens"]["elapsed_ms"]`; Local omits it |
 | `mixed_context` | local | Always `True` for `MixedContextBuilder` |
 | `used_tokens` | local | Tokens used by `MixedContextBuilder` |
 | `max_tokens` | local | Token budget for mixed context |
@@ -1247,7 +1232,7 @@ local_search.answer_prompt = (
 
 ```python
 global_search.map_prompt = (
-    "Answer from this batch of community reports.\n\n"
+    'Return JSON {{"points": [{{"description": "...", "score": 75, "report_ids": ["0"]}}]}}.\n\n'
     "Question: {query}\n\nReports:\n{batch_text}"
 )
 global_search.reduce_prompt = (
@@ -1256,8 +1241,8 @@ global_search.reduce_prompt = (
 )
 ```
 
-Global search uses scored map/reduce prompts defined in
-`recon_graphrag.retrieval.search_global`.
+Global search expects JSON `"points"` output from `map_prompt`, as defined in
+`recon_graphrag.retrieval._global_helpers`.
 
 ### DRIFT Prompt
 
@@ -1268,25 +1253,33 @@ drift_search.reduce_prompt = (
 )
 ```
 
-DRIFT exposes internal prompts as module-level constants in
-`recon_graphrag.retrieval.search_drift`: `PRIMER_PROMPT`, `ACTION_PROMPT`,
-`REDUCE_PROMPT`, and `REPAIR_PROMPT`. Only `reduce_prompt` is stored as an
-instance attribute and can be overridden on the retriever. To customize the
-primer or action prompts, import and patch the module constants before calling
-search, or subclass `DriftSearchRetriever`.
+`DriftSearchRetriever` exposes only `reduce_prompt` as an instance attribute
+(or constructor argument). Primer, HyDE, action, and repair prompts are internal
+constants in `recon_graphrag.retrieval._drift_helpers` (and `_drift_primer.py`
+reads them from `_drift_helpers` directly). Subclass `DriftSearchRetriever` if
+you need custom traversal or action prompts.
 
 ### Custom Retrieval Query
 
-Advanced users can override the Cypher query used to fetch local or DRIFT
-entity context. A custom query must enforce its own limits.
-The retriever still passes `rel_limit` and `source_limit` in the query parameters.
+Advanced users can pass a custom Cypher query at construction time to fetch
+local or DRIFT entity context. A custom query must enforce its own limits. The
+retriever still passes `rel_limit` and `source_limit` in the query parameters.
 A query that ignores them returns all matching records.
 
 ```python
-local_search.retrieval_query = (
-    "OPTIONAL MATCH (node)-[r]-(neighbor) RETURN node.name AS title, score"
+local_search = LocalSearchRetriever(
+    store,
+    llm,
+    embedder,
+    retrieval_query=(
+        "OPTIONAL MATCH (node)-[r]-(neighbor) RETURN node.name AS title, score"
+    ),
 )
 ```
+
+Both `LocalSearchRetriever` and `DriftSearchRetriever` bind the internal entity
+retriever in `__init__`. Pass `retrieval_query` at construction time rather than
+reassigning `local_search.retrieval_query` afterward.
 
 If you provide a custom query and want citations, return `source_chunk_ids` in
 each row.
@@ -1446,10 +1439,9 @@ subquery; seeds without sources are retained. Truncation reduces citation
 candidates. Raising `top_k_sources` admits more evidence but does not guarantee
 that every supporting passage is cited.
 
-These are retrieval-candidate limits. The legacy non-mixed formatter still shows
-at most three source excerpts for local search or two for DRIFT; mixed context
-uses its token-packing limits. Raising a retrieval cap does not guarantee that
-all fetched candidates enter the prompt or are cited.
+These are retrieval-candidate limits. Mixed context selects and truncates chunks
+within its `text_units` token-packing budget. Raising a retrieval cap does not
+guarantee that all fetched candidates enter the prompt or are cited.
 
 Callers can override either limit per query via `query_params`, for example
 `await local_search.search(question, query_params={"source_limit": 8})`.
@@ -1518,25 +1510,26 @@ uses the configured counter, which is approximate by default.
 | `reduce_budget_tokens` | `12000` | Token budget for packing scored action answers into the final reduction prompt. |
 | Cypher traversal depth | **1 hop** | Each action's local entity retrieval uses the same 1-hop query as local search. |
 
-**Example:** With `max_rounds=3` and `actions_per_round=3`, normal traversal
-is bounded by 3 × 3 = 9 action answer calls:
+**Example:** With `max_rounds=3`, `actions_per_round=3`, and default
+`use_hyde=True`, traversal runs at most 3 × 3 = 9 actions:
+- 1 HyDE LLM call (when embedded reports exist; skipped when `use_hyde=False`)
 - 1 primer LLM call
 - Up to 3 selected questions per round, for at most 3 rounds (9 action calls)
 - 1 reduce LLM call
-- **Theoretical max without `max_llm_calls`:** 1 + 9 + 1 = 11
+- **Theoretical max without `max_llm_calls`:** 1 + 1 + 9 + 1 = 12
 - **With default `max_llm_calls=20`:** the cap still applies, but rounds are the
   normal bound. Follow-ups from any completed action are queued regardless of
   its score, so low-confidence branches are explored too.
-- HyDE, extra primer folds, and JSON repairs consume the same call budget, so
-  they can reduce how many rounds complete.
+- Extra primer folds (`primer_folds > 1`) and JSON repairs consume the same call
+  budget, so they can reduce how many rounds complete.
 
 ### Comparison
 
 | | Local | Global | DRIFT |
 | --- | --- | --- | --- |
-| **Graph nodes touched** | `top_k` entities + 1-hop neighbors + source chunks | All community reports at one level | `primer_top_k` reports + `top_k` entities per action × actions |
+| **Graph nodes touched** | `top_k` entities + 1-hop neighbors + source chunks | All community reports at one level (or top-down selected levels when `dynamic_community_selection=True`) | `primer_top_k` reports + `top_k` entities per action × actions |
 | **Cypher traversal depth** | 1 hop | N/A (reads reports directly) | 1 hop per action |
-| **LLM calls** | 1 | map batches + 1 reduce | 1 primer + N actions + 1 reduce (capped by `max_llm_calls`) |
+| **LLM calls** | 1 | map batches + 1 reduce (plus ratings when `dynamic_community_selection=True`) | 1 HyDE (default `use_hyde=True`) + 1 primer + N actions + 1 reduce (capped by `max_llm_calls`) |
 | **What scales cost** | `top_k` and neighbor count | Number of reports and `map_budget_tokens` | `max_llm_calls`, `max_rounds`, `actions_per_round` |
 
 ---
@@ -1545,44 +1538,34 @@ is bounded by 3 × 3 = 9 action answer calls:
 
 The retrievers format graph records into readable text before prompting the LLM.
 
-Local context:
+Local context (`MixedContextBuilder`):
 
 ```text
 === Graph Facts ===
-Entity: Christopher_Nolan (Person)
-  Description: Film director
-Relationship: Christopher_Nolan -[DIRECTED]-> Inception (weight: 1.0)
-Claim: Christopher_Nolan won Academy Award (evidence: 2 chunks)
+[Person] Christopher Nolan: Film director
+Christopher Nolan --[DIRECTED]--> Inception: Directed science-fiction film
+[claim:c1] (award; status: active) Won Academy Award Source: Christopher Nolan won...
 
 === Source Text ===
 Christopher Nolan directed Inception. Hans Zimmer composed the score...
 
 === Community Reports ===
-Report 0 (level 0, rating: 8.5):
-  Christopher Nolan directed Oppenheimer starring Cillian Murphy...
+Community 0 (level 0) [rating: 8.5]:
+Christopher Nolan directed Oppenheimer starring Cillian Murphy...
 ```
 
-DRIFT adds broader and related context:
+DRIFT reduction context (packed from completed positive actions; each action uses `MixedContextBuilder` above, and fallback returns local mixed context):
 
 ```text
-=== Broader Context ===
-Segment 12 (level 0):
-This cluster centers on Christopher Nolan and his science-fiction films...
-
-=== Related Entities ===
-Related: [Movie] Inception
-    Connected to: DIRECTED -> Nolan
-    Connected to: ACTED_IN -> DiCaprio
+[Score 80] Q: What films did Zimmer score for Nolan?
+A: Hans Zimmer scored Inception, Interstellar, and Oppenheimer for Christopher Nolan.
 ```
 
-Global context:
+Global point context (packed from map points for reduction or `synthesize_response=False`):
 
 ```text
-Report Segment 12 (level 0):
-This cluster centers on Christopher Nolan and his science-fiction films...
-
-Report Segment 15 (level 0):
-This cluster covers Hans Zimmer's collaborations with major directors...
+[Score 75] Science-fiction films share themes of human ambition, time, and space.
+Reports: 1
 ```
 
 ---
@@ -1729,7 +1712,7 @@ Key differences from Microsoft's implementation:
 - **`primer_folds` defaults to 1**: Microsoft uses parallel folds; recon defaults to
   single-call primer for simplicity. Set `primer_folds > 1` to match.
 - **Token budgeting**: Uses `ApproximateTokenCounter` by default (`ceil(len/4)`); Microsoft
-  uses tiktoken. Install tiktoken and use `TiktokenTokenCounter` for exact parity.
+  uses tiktoken. Pass `TiktokenTokenCounter()` (tiktoken is a core dependency) for exact parity.
 
 ---
 

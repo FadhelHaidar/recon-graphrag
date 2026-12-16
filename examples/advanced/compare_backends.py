@@ -132,9 +132,21 @@ def _safe_stats(store) -> dict:
 
 def _context_headings(context: str) -> list[str]:
     headings = []
+    section = ""
     for line in context.splitlines():
         stripped = line.strip()
-        if stripped.startswith(("Finding:", "Report Segment", "Segment ")):
+        if not stripped:
+            continue
+        if stripped.startswith("===") and stripped.endswith("==="):
+            section = stripped
+            headings.append(stripped)
+        elif section == "=== Source Text ===":
+            continue
+        elif (
+            stripped.startswith(("Community ", "[Score "))
+            or (stripped.startswith("[") and "]" in stripped)
+            or " --[" in stripped
+        ):
             headings.append(stripped)
     return headings[:8]
 
