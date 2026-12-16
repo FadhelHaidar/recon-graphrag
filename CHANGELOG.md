@@ -18,6 +18,17 @@
   label or `graph_name` filters are applied and trim to `top_k` after the
   filter, matching Memgraph behavior; result shape is unchanged.
 
+## [0.16.0](https://github.com/FadhelHaidar/recon-graphrag/compare/v0.15.0...v0.16.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* **retrieval:** cut graph queries and LLM calls in global and DRIFT search ([#142](https://github.com/FadhelHaidar/recon-graphrag/issues/142))
+
+### Features
+
+* **retrieval:** cut graph queries and LLM calls in global and DRIFT search ([#142](https://github.com/FadhelHaidar/recon-graphrag/issues/142)) ([b1fc8f2](https://github.com/FadhelHaidar/recon-graphrag/commit/b1fc8f239c87034369af82ce5df27b16cc58263e))
+
 ## [0.15.0](https://github.com/FadhelHaidar/recon-graphrag/compare/v0.14.9...v0.15.0) (2026-12-08)
 
 
