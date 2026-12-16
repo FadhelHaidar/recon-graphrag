@@ -46,10 +46,16 @@ def parse_args():
         default=os.getenv("EMBEDDER_PROVIDER", "openrouter"),
     )
     parser.add_argument(
+        "--strategy",
+        choices=["exact", "normalized", "fuzzy", "hybrid"],
+        default="normalized",
+        help="Entity resolution strategy (default: normalized).",
+    )
+    parser.add_argument(
         "--llm-provider",
         choices=["openrouter", "azure_openai", "openai"],
         default=os.getenv("LLM_PROVIDER", "openrouter"),
-        help="LLM provider used for hybrid entity-resolution review.",
+        help="LLM provider used when --strategy hybrid is selected.",
     )
     parser.add_argument(
         "--verbose",
@@ -65,10 +71,11 @@ async def ingest_artifact(
     backend: str,
     embedder_provider: str,
     llm_provider: str,
+    strategy: str = "normalized",
 ) -> dict:
     graph_document = load_graph_document_json(input_path)
     embedder = get_embedder(embedder_provider)
-    llm = get_llm(llm_provider)
+    llm = get_llm(llm_provider) if strategy == "hybrid" else None
 
     results = {}
     for name, store, index_manager_cls in get_backend_targets(backend):
@@ -82,11 +89,11 @@ async def ingest_artifact(
 
         store.backfill_descriptions(graph_name)
 
-        print("Resolving duplicate entities ...")
-        resolution = await create_entity_resolver(store).resolve(
-            strategy="normalized",
-            graph_name=graph_name,
-        )
+        print(f"Resolving duplicate entities ({strategy}) ...")
+        resolve_kwargs = {"strategy": strategy, "graph_name": graph_name}
+        if strategy == "hybrid":
+            resolve_kwargs.update({"embedder": embedder, "llm": llm})
+        resolution = await create_entity_resolver(store).resolve(**resolve_kwargs)
         print(f"Entity resolution result: {resolution}")
 
         await EntityEmbedder(store, embedder, graph_name=graph_name).embed_entities()
@@ -115,5 +122,6 @@ if __name__ == "__main__":
             args.backend,
             args.embedder_provider,
             args.llm_provider,
+            strategy=args.strategy,
         )
     )

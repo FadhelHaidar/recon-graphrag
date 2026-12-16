@@ -108,6 +108,9 @@ and E2E tests can incur costs. External-service failures can make results unstab
 | `tests/communities/test_pipeline.py` | No | Fake only | No | `CommunityPipeline` orchestration with fake store and LLM. |
 | `tests/communities/test_reports.py` | No | Fake only | No | Structured report rubric and output shape. |
 | `tests/models/test_artifacts.py` | No | No | No | `GraphDocument`, `Citation`, and `DocumentSource` models. |
+| `tests/models/test_entity_text.py` | No | No | No | Embedder model-name resolution and model fingerprinting. |
+| `tests/observability/` | No | No | No | Token usage ledger, run scoping, instrumentation, and report formatting. |
+| `tests/utils/test_tokens.py` | No | No | No | Token counting and `pack_items` budgeting utilities. |
 | `tests/evaluation/test_schemas.py` | No | No | No | Evaluation runner schema definitions. |
 | `tests/evaluation/test_runner.py` | No | No | No | Evaluation runner orchestration. |
 

@@ -28,7 +28,7 @@ without it each search gets its own instance. Action concurrency remains 3.
 `--repair` makes the primer's score invalid and repairs that response exactly once;
 it is keyed by prompt/phase, never invocation order. All follow-up questions are
 prompt-digest-keyed, so concurrent scheduling cannot change the action tree.
-`--graph` enables action and reduction graph evidence, including the previously
+`--graph` enables reduction graph evidence, including the previously
 unmeasured `fetch_community_member_graph` read. `--llm-latency`,
 `--embed-latency`, and `--db-latency` accept nonnegative finite seconds.
 

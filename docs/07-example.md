@@ -33,13 +33,19 @@ or prefix each Python command with `uv run`.
 | File | Purpose |
 | --------- | --------- |
 | [schema.py](../examples/schema.py) | Domain schema with 14 entity types and 22 relationship types |
+| [analyze_schema.py](../examples/analyze_schema.py) | Infer a candidate `GraphSchema` from the sample movie text |
 | [config.py](../examples/config.py) | Multi-provider setup (Azure OpenAI, OpenRouter, local) and store getters for Neo4j and Memgraph |
+| [common.py](../examples/common.py) | Shared backend registry, index setup helper, and search options |
 | [prompts.py](../examples/prompts.py) | Domain-customized prompts for all retrievers |
+| [custom_prompts.py](../examples/custom_prompts.py) | Print the assembled custom prompts sent to each stage without API calls |
 | [data.py](../examples/data.py) | Sample movie text data with per-page metadata |
+| [query_suite.py](../examples/query_suite.py) | Shared local, global, and DRIFT benchmark questions |
 | [extract.py](../examples/extract.py) | Extract once into a database-neutral JSON graph artifact |
 | [ingest.py](../examples/ingest.py) | Ingest the shared graph artifact into one or all graph backends |
+| [structured_ingest.py](../examples/structured_ingest.py) | Ingest CSV rows with direct column mapping and optional notes extraction |
 | [communities.py](../examples/communities.py) | Build communities for one or all graph backends |
 | [search.py](../examples/search.py) | Run the shared query suite on Neo4j or Memgraph |
+| [token_usage.py](../examples/token_usage.py) | Demonstrate token-usage reporting, custom scopes, and JSONL sink output |
 | [advanced/compare_backends.py](../examples/advanced/compare_backends.py) | Compare graph stats and retrieval outputs across Neo4j and Memgraph |
 
 ### Provider selection
@@ -57,6 +63,7 @@ Supported embedder providers: `openrouter`, `azure_openai`, `openai`, `sentence-
 The `sentence-transformer` provider requires the `[local-embeddings]` extra.
 
 You can also set the `LLM_PROVIDER` and `EMBEDDER_PROVIDER` environment variables instead of passing flags. If neither is set, the scripts default to `openrouter`.
+`ingest.py` uses `normalized` entity resolution by default and requires `--llm-provider` only when you pass `--strategy hybrid`.
 
 ### Search modes per test case
 

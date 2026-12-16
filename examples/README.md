@@ -21,6 +21,8 @@ or prefix each Python command with `uv run`.
 The `structured_ingest.py` example uses the local Sentence-Transformers
 embedder. Install the `[local-embeddings]` extra with
 `uv sync --extra dev --group dev --extra local-embeddings` before you run it.
+Run `python token_usage.py --backend neo4j --llm-provider openrouter` to inspect
+custom `TokenUsageLedger` and `JsonlUsageSink` reporting across stages.
 
 ## Quick start
 
@@ -63,7 +65,7 @@ If no provider is specified, scripts default to `openrouter`.
 The example separates extraction from ingestion, then builds and queries communities:
 
 1. **Extract once** (`extract.py`) — runs LLM extraction and saves a `GraphDocument` JSON artifact to `artifacts/movie_graph.json`.
-2. **Ingest into backends** (`ingest.py`) — loads the artifact and writes it to Neo4j and/or Memgraph, then resolves duplicate entities, embeds entity nodes, and validates the build.
+2. **Ingest into backends** (`ingest.py`) — writes the artifact, resolves duplicate entities (`normalized` by default; pass `--strategy hybrid` for LLM review), embeds entities, and validates the build.
 3. **Build communities** (`communities.py`) — runs Leiden community detection and LLM summarization.
 4. **Search** (`search.py`) — runs local, global, and DRIFT retrieval against the built graph.
 5. **Compare** (`advanced/compare_backends.py`) — side-by-side comparison of Neo4j and Memgraph retrieval quality.

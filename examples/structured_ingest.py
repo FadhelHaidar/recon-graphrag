@@ -130,8 +130,11 @@ async def main():
         writer.writerows(ORDERS)
 
     driver = GraphDatabase.driver(
-        os.getenv("NEO4J_URI", "bolt://localhost:7688"),
-        auth=(os.getenv("NEO4J_USER", "neo4j"), os.getenv("NEO4J_PASSWORD", "password")),
+        os.getenv("NEO4J_URL") or os.getenv("NEO4J_URI", "bolt://localhost:7688"),
+        auth=(
+            os.getenv("NEO4J_USERNAME") or os.getenv("NEO4J_USER", "neo4j"),
+            os.getenv("NEO4J_PASSWORD", "password"),
+        ),
     )
     store = Neo4jGraphStore(driver)
     llm = get_llm(args.llm_provider)

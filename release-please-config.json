@@ -13,7 +13,7 @@
         { "type": "perf", "section": "Performance Improvements" },
         { "type": "deps", "section": "Dependencies" },
         { "type": "revert", "section": "Reverts" },
-        { "type": "docs", "section": "Documentation" },
+        { "type": "docs", "section": "Documentation", "hidden": true },
         { "type": "refactor", "section": "Code Refactoring" },
         { "type": "style", "section": "Styles", "hidden": true },
         { "type": "chore", "section": "Miscellaneous Chores", "hidden": true },
