@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.1](https://github.com/FadhelHaidar/recon-graphrag/compare/v0.16.0...v0.16.1) (2026-12-16)
+
+
+### Documentation
+
+* align guides and examples with v0.16.0 changes ([2823ab5](https://github.com/FadhelHaidar/recon-graphrag/commit/2823ab517e4d8ee07799c66b3ca431f93da73fde))
+
 ## [0.16.0](https://github.com/FadhelHaidar/recon-graphrag/compare/v0.15.0...v0.16.0) (2026-12-16)
 
 
